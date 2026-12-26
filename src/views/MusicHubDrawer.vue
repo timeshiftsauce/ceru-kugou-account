@@ -5,7 +5,9 @@ import { useAction, useView, useViewState } from '@shiqianjiang/ceru-plugin-sdk/
 import type { JsonObject } from '@shiqianjiang/ceru-plugin-sdk'
 import {
   ArrowLeft,
+  ArrowRight,
   CalendarCheck2,
+  Check,
   ChevronRight,
   Cloud,
   Copy,
@@ -13,7 +15,9 @@ import {
   Download,
   ExternalLink,
   Heart,
+  Link2,
   Loader2,
+  Mic2,
   Play,
   Plus,
   Radio,
@@ -24,6 +28,7 @@ import {
   Trash2,
   Upload,
   UserRound,
+  X,
 } from 'lucide-vue-next'
 import type {
   HubSerializedTrack,
@@ -88,27 +93,91 @@ interface ClientAlbumView {
   loading: boolean
 }
 
-const CURATED_ARTISTS: { name: string; id: string; tag: string }[] = [
-  { name: '周杰伦', id: '3520', tag: '华语流行' },
-  { name: '陈奕迅', id: '420', tag: '粤语经典' },
-  { name: '林俊杰', id: '1574', tag: '唱作金曲' },
-  { name: '邓紫棋', id: '3346', tag: '实力唱作' },
-  { name: '周深', id: '169967', tag: '空灵天籁' },
-  { name: '薛之谦', id: '3060', tag: '深情情歌' },
-  { name: '王菲', id: '618', tag: '时代天后' },
-  { name: '毛不易', id: '722869', tag: '叙事民谣' },
+const CURATED_ARTISTS: { name: string; id: string; tag: string; avatarUrl: string }[] = [
+  {
+    name: '周杰伦',
+    id: '3520',
+    tag: '华语流行',
+    avatarUrl: 'https://singerimg.kugou.com/uploadpic/softhead/240/20260324/20260324203006202058.jpg',
+  },
+  {
+    name: '王菲',
+    id: '6076',
+    tag: '时代天后',
+    avatarUrl: 'https://singerimg.kugou.com/uploadpic/softhead/240/20261215/20261215100011129151.jpg',
+  },
+  {
+    name: '林俊杰',
+    id: '1574',
+    tag: '唱作金曲',
+    avatarUrl: 'https://singerimg.kugou.com/uploadpic/softhead/240/20261010/20261010000022508371.jpg',
+  },
+  {
+    name: 'G.E.M.邓紫棋',
+    id: '4490',
+    tag: '实力唱作',
+    avatarUrl: 'https://singerimg.kugou.com/uploadpic/softhead/240/20261226/20261226114640609136.jpg',
+  },
+  {
+    name: '陈奕迅',
+    id: '420',
+    tag: '粤语经典',
+    avatarUrl: 'https://singerimg.kugou.com/uploadpic/softhead/240/20231028/20231028131805823273.jpg',
+  },
+  {
+    name: '周深',
+    id: '169967',
+    tag: '空灵天籁',
+    avatarUrl: 'https://singerimg.kugou.com/uploadpic/softhead/240/20230531/20230531155603291987.jpg',
+  },
+  {
+    name: '陶喆',
+    id: '2626',
+    tag: 'R&B 教父',
+    avatarUrl: 'https://singerimg.kugou.com/uploadpic/softhead/240/20250314/20250314100112543662.jpg',
+  },
+  {
+    name: '薛之谦',
+    id: '3060',
+    tag: '深情情歌',
+    avatarUrl: 'https://singerimg.kugou.com/uploadpic/softhead/240/20251211/20251211160051447265.jpg',
+  },
+  {
+    name: '梁静茹',
+    id: '5085',
+    tag: '温暖治愈',
+    avatarUrl: 'https://singerimg.kugou.com/uploadpic/softhead/240/20230525/20230525195310564.jpg',
+  },
+  {
+    name: '李荣浩',
+    id: '93475',
+    tag: '都市唱作',
+    avatarUrl: 'https://singerimg.kugou.com/uploadpic/softhead/240/20240410/20240410145303317821.jpg',
+  },
+  {
+    name: '毛不易',
+    id: '722869',
+    tag: '叙事民谣',
+    avatarUrl: 'https://singerimg.kugou.com/uploadpic/softhead/240/20240816/20240816100106282768.jpg',
+  },
+  {
+    name: '孙燕姿',
+    id: '5826',
+    tag: '金曲女声',
+    avatarUrl: 'https://singerimg.kugou.com/uploadpic/softhead/240/20241015/20241015154004457027.jpg',
+  },
 ]
 
 const theme = useView().theme
-const isIsolatedFrame = typeof window !== 'undefined' && window.self !== window.top
 const state = useViewState<HubViewState & JsonObject>()
 
 const loadHubState = useAction<{ activeTab?: string; force?: boolean }>('hub.state')
 const pollHubAction = useAction<{ activeTab?: string }>('hub.poll')
 const refreshLibraryAction = useAction('library.refresh')
-const syncFavoritesAction = useAction<{ removeStale?: boolean }, { added: number; removed: number; totalKgLikes: number }>(
-  'library.syncFavorites',
-)
+const syncFavoritesAction = useAction<
+  { removeStale?: boolean },
+  { added: number; removed: number; totalKgLikes: number }
+>('library.syncFavorites')
 const refreshReportAction = useAction('hub.refreshReport')
 const claimYouthVipAction = useAction<JsonObject | null, { message: string }>('hub.claimYouthVip')
 const fetchPlaylistTracksAction = useAction<
@@ -120,6 +189,7 @@ const fetchCloudTracksAction = useAction<{ page: number; pagesize?: number }, Js
 )
 const prefetchPlaylistAction = useAction<{ id: string; listid?: number }>('playlist.prefetch')
 const playPlaylistAction = useAction<{ id: string; listid?: number }>('playlist.play')
+const openImportDialog = useAction('playlist.import.open')
 const playTracksAction = useAction<{ refs: any[]; ref?: any }>('hub.playTracks')
 const likeKgTrackAction = useAction<
   { hash: string; liked?: boolean; title?: string; artist?: string },
@@ -146,28 +216,51 @@ const toastAction = useAction<{ level?: 'info' | 'success' | 'warning' | 'error'
 )
 const openReloginAction = useAction('auth.openRelogin')
 
-const hubTabs = [
-  { value: 'library', label: '我的曲库' },
+const navTabs = computed(() => [
+  {
+    value: 'library',
+    label: '我的曲库',
+    badge: state.value?.kgPlaylists?.length || undefined,
+  },
   { value: 'report', label: '听歌报告' },
   { value: 'explore', label: '歌手与专辑' },
   { value: 'settings', label: '偏好设置' },
-]
+])
 
 const currentTab = ref<'library' | 'report' | 'explore' | 'settings'>('library')
+const stageTransitionName = ref<'am-fade-slide' | 'am-nav-push' | 'am-nav-pop'>('am-fade-slide')
+const libraryFilter = ref<'all' | 'owned' | 'collected'>('all')
 const reportListMode = ref<'recent' | 'rank'>('recent')
 const searchKeyword = ref('')
+const playlistTrackFilter = ref('')
+const bioExpanded = ref(false)
 const busyTask = ref(false)
 const vipClaimBusy = ref(false)
 const reloginBusy = ref(false)
+const playingPlaylistId = ref<string | null>(null)
 
-// Sub-page stack & scroll memory
+// Sub-page states & zero-jump stage scroll memory
 const viewportRef = ref<HTMLElement | null>(null)
-const savedParentScrollTop = ref(0)
-const pendingRestoreScrollTop = ref<number | null>(null)
+const scrollPositions = new Map<string, number>()
+const pendingScrollTop = ref(0)
+let isProgrammaticScroll = false
+let isTransitioningStage = false
+let userScrolledDuringEnter = false
+let isPageVisible = true
+let viewportResizeObserver: ResizeObserver | null = null
+let lastConsumedExploreKey = ''
+
 const playlistDetail = ref<LibraryPlaylistDetail | null>(null)
 const cloudDetail = ref<CloudDetailView | null>(null)
 const artistDetail = ref<ClientArtistView | null>(null)
 const albumDetail = ref<ClientAlbumView | null>(null)
+const previousArtistBeforeAlbum = ref<{ id: string; name: string; avatarUrl?: string } | null>(null)
+const crossTabOrigin = ref<{ tab: 'library' | 'report'; label: string } | null>(null)
+
+const playlistClientCache = new Map<
+  string,
+  { tracks: HubSerializedTrack[]; total: number; hasMore: boolean; cachedAt: number }
+>()
 
 // Infinite scroll sentinel
 const infiniteSentinelRef = ref<HTMLElement | null>(null)
@@ -175,22 +268,39 @@ let infiniteObserver: IntersectionObserver | null = null
 let foregroundPollTimer: ReturnType<typeof setInterval> | null = null
 
 // Modals
+const syncLikesModalOpen = ref(false)
+const syncRemoveStale = ref(false)
 const createModalOpen = ref(false)
 const newPlaylistName = ref('')
 const pushModalOpen = ref(false)
 const selectedLocalPlaylistId = ref('')
 const selectedTargetKgListId = ref(0)
+const pendingDeletePlaylist = ref<KgPlaylistSummary | null>(null)
 
 // Context menu
-const ctxMenuOpen = ref(false)
-const ctxMenuX = ref(0)
-const ctxMenuY = ref(0)
-const ctxMenuHeader = ref<UiContextMenuHeader | undefined>(undefined)
-const ctxMenuItems = ref<UiContextMenuItem[]>([])
-let ctxMenuActions: Record<string, () => void> = {}
+const ctxMenu = ref<{
+  open: boolean
+  x: number
+  y: number
+  header?: UiContextMenuHeader
+  items: UiContextMenuItem[]
+  handlers: Record<string, () => void | Promise<void>>
+}>({
+  open: false,
+  x: 0,
+  y: 0,
+  header: undefined,
+  items: [],
+  handlers: {},
+})
+
+function closeCtxMenu() {
+  ctxMenu.value.open = false
+}
 
 function handleCtxMenuSelect(id: string) {
-  ctxMenuActions[id]?.()
+  const fn = ctxMenu.value.handlers[id]
+  if (fn) void fn()
 }
 
 function notify(level: 'info' | 'success' | 'warning' | 'error', rawMsg: unknown) {
@@ -206,69 +316,164 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1024 ** 2).toFixed(1)} MB`
 }
 
-function getScrollHost(): HTMLElement | Window {
-  const el = viewportRef.value
-  if (el) {
-    let cur: HTMLElement | null = el
-    while (cur) {
-      const style = window.getComputedStyle(cur)
-      if (/(auto|scroll)/.test(style.overflowY) && cur.scrollHeight > cur.clientHeight + 4) {
-        return cur
-      }
-      cur = cur.parentElement
-    }
+const activeStageKey = computed(() => {
+  if (playlistDetail.value) return `pl:${playlistDetail.value.id}`
+  if (cloudDetail.value) return 'cloud:root'
+  if (albumDetail.value) return `album:${albumDetail.value.album.id}`
+  if (artistDetail.value) return `artist:${artistDetail.value.artist.id}`
+  if (currentTab.value === 'explore' && state.value?.searchResults?.keyword) {
+    return `explore:search:${state.value.searchResults.keyword}`
   }
-  return window
-}
-
-function readScrollTop(): number {
-  const host = getScrollHost()
-  return host === window ? window.scrollY || document.documentElement.scrollTop || 0 : (host as HTMLElement).scrollTop
-}
-
-function writeScrollTop(top: number) {
-  const host = getScrollHost()
-  if (host === window) {
-    window.scrollTo({ top, behavior: 'instant' as ScrollBehavior })
-  } else {
-    ;(host as HTMLElement).scrollTop = top
-  }
-}
+  return `tab:${currentTab.value}`
+})
 
 const isSubPageOpen = computed(() =>
   Boolean(playlistDetail.value || cloudDetail.value || artistDetail.value || albumDetail.value),
 )
 
-function pushSubPageSetup() {
-  if (!isSubPageOpen.value) {
-    savedParentScrollTop.value = readScrollTop()
-  }
-  pendingRestoreScrollTop.value = null
-  void nextTick(() => writeScrollTop(0))
+function saveCurrentStageScroll(key = activeStageKey.value) {
+  const el = viewportRef.value
+  if (!el || !isPageVisible || el.clientHeight <= 0) return
+  scrollPositions.set(key, el.scrollTop)
 }
 
-function closeAllSubPages() {
+function setViewportScrollInstant(top: number) {
+  const el = viewportRef.value
+  if (!el) return
+  const target = Math.max(0, top)
+  isProgrammaticScroll = true
+  try {
+    el.scrollTo({ top: target, behavior: 'instant' as ScrollBehavior })
+  } catch {
+    el.scrollTop = target
+  }
+  if (Math.abs(el.scrollTop - target) > 1) {
+    el.scrollTop = target
+  }
+  queueMicrotask(() => {
+    isProgrammaticScroll = false
+  })
+}
+
+function checkAutoLoadMore() {
+  const el = viewportRef.value
+  if (!el || !isPageVisible || el.clientHeight <= 0) return
+  const remaining = el.scrollHeight - el.scrollTop - el.clientHeight
+  if (remaining > 360) return
+  if (
+    playlistDetail.value &&
+    playlistDetail.value.hasMore &&
+    !playlistDetail.value.loading &&
+    !playlistDetail.value.loadingMore &&
+    !playlistTrackFilter.value.trim()
+  ) {
+    void loadMorePlaylistTracks()
+  } else if (
+    cloudDetail.value &&
+    cloudDetail.value.hasMore &&
+    !cloudDetail.value.loading &&
+    !cloudDetail.value.loadingMore
+  ) {
+    void loadMoreCloudTracks()
+  }
+}
+
+function handleViewportScroll() {
+  closeCtxMenu()
+  if (isProgrammaticScroll) return
+  if (isTransitioningStage) {
+    userScrolledDuringEnter = true
+    return
+  }
+  const el = viewportRef.value
+  if (!el || !isPageVisible || el.clientHeight <= 0) return
+  scrollPositions.set(activeStageKey.value, el.scrollTop)
+  checkAutoLoadMore()
+}
+
+function onStageBeforeLeave() {
+  isTransitioningStage = true
+}
+
+function onStageEnter() {
+  userScrolledDuringEnter = false
+  setViewportScrollInstant(pendingScrollTop.value)
+}
+
+function onStageAfterEnter() {
+  isTransitioningStage = false
+  if (
+    !userScrolledDuringEnter &&
+    viewportRef.value &&
+    Math.abs(viewportRef.value.scrollTop - pendingScrollTop.value) > 2
+  ) {
+    setViewportScrollInstant(pendingScrollTop.value)
+  }
+  attachInfiniteObserver()
+  checkAutoLoadMore()
+}
+
+function preparePushNavigation() {
+  saveCurrentStageScroll()
+  stageTransitionName.value = 'am-nav-push'
+  pendingScrollTop.value = 0
+}
+
+function closeSubPagesToRoot(targetTab?: 'library' | 'report' | 'explore' | 'settings') {
+  stageTransitionName.value = 'am-nav-pop'
   playlistDetail.value = null
   cloudDetail.value = null
   artistDetail.value = null
   albumDetail.value = null
-  pendingRestoreScrollTop.value = savedParentScrollTop.value
-}
-
-function onViewTransitionBeforeEnter() {
-  if (pendingRestoreScrollTop.value !== null) {
-    const target = pendingRestoreScrollTop.value
-    pendingRestoreScrollTop.value = null
-    void nextTick(() => writeScrollTop(target))
+  previousArtistBeforeAlbum.value = null
+  playlistTrackFilter.value = ''
+  bioExpanded.value = false
+  if (targetTab) {
+    currentTab.value = targetTab
   }
+  crossTabOrigin.value = null
+  pendingScrollTop.value = scrollPositions.get(`tab:${currentTab.value}`) ?? 0
 }
 
-async function runTask(fn: () => Promise<void>, successToast?: string) {
+function handleBackFromAlbum() {
+  if (previousArtistBeforeAlbum.value) {
+    const prev = previousArtistBeforeAlbum.value
+    previousArtistBeforeAlbum.value = null
+    stageTransitionName.value = 'am-nav-pop'
+    albumDetail.value = null
+    pendingScrollTop.value = scrollPositions.get(`artist:${prev.id}`) ?? 0
+    void openArtistDetailView(prev, { direction: 'pop' })
+    return
+  }
+  if (crossTabOrigin.value) {
+    closeSubPagesToRoot(crossTabOrigin.value.tab)
+    return
+  }
+  closeSubPagesToRoot('explore')
+}
+
+function handleBackFromArtist() {
+  if (crossTabOrigin.value) {
+    closeSubPagesToRoot(crossTabOrigin.value.tab)
+    return
+  }
+  closeSubPagesToRoot('explore')
+}
+
+async function runTask(
+  fn: () => Promise<any>,
+  successToast?: string,
+  opts?: { suppressResultToast?: boolean },
+) {
   if (busyTask.value) return
   busyTask.value = true
   try {
-    await fn()
-    if (successToast) notify('success', successToast)
+    const res = await fn()
+    if (successToast) {
+      notify('success', successToast)
+    } else if (!opts?.suppressResultToast && res?.message) {
+      notify('success', String(res.message))
+    }
   } catch (err) {
     notify('error', err)
   } finally {
@@ -276,15 +481,71 @@ async function runTask(fn: () => Promise<void>, successToast?: string) {
   }
 }
 
-async function handleSelectTab(val: string) {
+const reportLoading = ref(false)
+
+function handleSelectTab(val: string) {
   const tab = (['library', 'report', 'explore', 'settings'].includes(val) ? val : 'library') as
     | 'library'
     | 'report'
     | 'explore'
     | 'settings'
-  closeAllSubPages()
+  if (tab === currentTab.value && !isSubPageOpen.value) return
+  saveCurrentStageScroll()
+  stageTransitionName.value = isSubPageOpen.value ? 'am-nav-pop' : 'am-fade-slide'
+  playlistDetail.value = null
+  cloudDetail.value = null
+  artistDetail.value = null
+  albumDetail.value = null
+  previousArtistBeforeAlbum.value = null
+  crossTabOrigin.value = null
+  playlistTrackFilter.value = ''
   currentTab.value = tab
-  void loadHubState({ activeTab: tab }).catch(() => {})
+  pendingScrollTop.value = scrollPositions.get(`tab:${tab}`) ?? 0
+  if (tab === 'report' && !state.value?.listeningReport?.loaded) {
+    reportLoading.value = true
+  }
+  void loadHubState({ activeTab: tab })
+    .catch(() => {})
+    .finally(() => {
+      reportLoading.value = false
+    })
+}
+
+async function forceRefreshCurrentView() {
+  if (playlistDetail.value) {
+    const cur = playlistDetail.value
+    playlistClientCache.delete(cur.id)
+    await openPlaylistDetailView(
+      {
+        id: cur.id,
+        globalCollectionId: cur.id,
+        listid: cur.listid,
+        name: cur.title,
+        subtitle: cur.author,
+        author: cur.author,
+        artworkUrl: cur.cover,
+        description: cur.description,
+        trackCount: cur.trackCount,
+        owned: Boolean(cur.owned),
+        isFavorite: Boolean(cur.isFavorite),
+      },
+      true,
+    )
+    return
+  }
+  if (cloudDetail.value) {
+    await openCloudDriveView(true)
+    return
+  }
+  if (currentTab.value === 'report') {
+    await runTask(() => refreshReportAction(), '已刷新听歌报告')
+    return
+  }
+  if (currentTab.value === 'library') {
+    await runTask(() => refreshLibraryAction(), '已刷新个人曲库')
+    return
+  }
+  await runTask(() => loadHubState({ activeTab: currentTab.value, force: true }))
 }
 
 async function handleOpenRelogin() {
@@ -312,9 +573,33 @@ async function handleClaimYouthVip() {
   }
 }
 
-// 0ms Playlist Detail + Infinite Scroll
-async function openPlaylistDetailView(pl: KgPlaylistSummary) {
-  pushSubPageSetup()
+const filteredKgPlaylists = computed(() => {
+  const all = state.value?.kgPlaylists || []
+  if (libraryFilter.value === 'owned') return all.filter((p) => p.owned)
+  if (libraryFilter.value === 'collected') return all.filter((p) => !p.owned)
+  return all
+})
+
+const filteredPlaylistTracks = computed(() => {
+  const pl = playlistDetail.value
+  if (!pl) return []
+  const q = playlistTrackFilter.value.trim().toLowerCase()
+  if (!q) return pl.tracks
+  return pl.tracks.filter(
+    (t) =>
+      t.title.toLowerCase().includes(q) ||
+      t.artist.toLowerCase().includes(q) ||
+      (t.albumTitle || '').toLowerCase().includes(q),
+  )
+})
+
+// 0ms Playlist Detail + Client SWR Cache + Infinite Scroll
+async function openPlaylistDetailView(pl: KgPlaylistSummary, force = false) {
+  if (!force) preparePushNavigation()
+  playlistTrackFilter.value = ''
+  const cached = !force ? playlistClientCache.get(pl.id) : undefined
+  const freshCache = cached && Date.now() - cached.cachedAt < 90_000 ? cached : undefined
+
   playlistDetail.value = {
     id: pl.id,
     listid: pl.listid,
@@ -322,14 +607,22 @@ async function openPlaylistDetailView(pl: KgPlaylistSummary) {
     cover: pl.artworkUrl,
     author: pl.author,
     description: pl.description,
-    trackCount: pl.trackCount,
+    trackCount: freshCache ? Math.max(pl.trackCount, freshCache.total) : pl.trackCount,
     owned: pl.owned,
     isFavorite: pl.isFavorite,
-    tracks: [],
+    tracks: freshCache ? [...freshCache.tracks] : [],
     page: 1,
-    hasMore: false,
-    loading: true,
+    hasMore: freshCache ? freshCache.hasMore : false,
+    loading: !freshCache,
     loadingMore: false,
+  }
+
+  if (freshCache) {
+    void nextTick(() => {
+      attachInfiniteObserver()
+      checkAutoLoadMore()
+    })
+    return
   }
 
   try {
@@ -339,12 +632,22 @@ async function openPlaylistDetailView(pl: KgPlaylistSummary) {
       page: 1,
       pagesize: 60,
     })) as unknown as { tracks: HubSerializedTrack[]; total: number; hasMore: boolean }
+    const tracks = Array.isArray(res.tracks) ? res.tracks : []
+    playlistClientCache.set(pl.id, {
+      tracks,
+      total: res.total || pl.trackCount || tracks.length,
+      hasMore: Boolean(res.hasMore),
+      cachedAt: Date.now(),
+    })
     if (playlistDetail.value?.id === pl.id) {
-      playlistDetail.value.tracks = res.tracks || []
-      playlistDetail.value.trackCount = res.total || pl.trackCount || res.tracks.length
+      playlistDetail.value.tracks = tracks
+      playlistDetail.value.trackCount = res.total || pl.trackCount || tracks.length
       playlistDetail.value.hasMore = Boolean(res.hasMore)
       playlistDetail.value.loading = false
-      void nextTick(() => attachInfiniteObserver())
+      void nextTick(() => {
+        attachInfiniteObserver()
+        checkAutoLoadMore()
+      })
     }
   } catch (err) {
     if (playlistDetail.value?.id === pl.id) {
@@ -382,13 +685,29 @@ async function loadMorePlaylistTracks() {
   } finally {
     if (playlistDetail.value?.id === cur.id) {
       cur.loadingMore = false
+      void nextTick(() => checkAutoLoadMore())
+    }
+  }
+}
+
+async function handleDirectPlayPlaylist(pl: KgPlaylistSummary) {
+  if (playingPlaylistId.value) return
+  playingPlaylistId.value = pl.id
+  try {
+    await playPlaylistAction({ id: pl.id, listid: pl.listid })
+    notify('success', `已开始播放「${pl.name}」`)
+  } catch (err) {
+    notify('error', err)
+  } finally {
+    if (playingPlaylistId.value === pl.id) {
+      playingPlaylistId.value = null
     }
   }
 }
 
 // 0ms Cloud Disk Detail + Infinite Scroll
-async function openCloudDriveView() {
-  pushSubPageSetup()
+async function openCloudDriveView(inPlace = false) {
+  if (!inPlace) preparePushNavigation()
   cloudDetail.value = {
     count: state.value?.cloudSummary?.count || 0,
     sizeBytes: state.value?.cloudSummary?.sizeBytes || 0,
@@ -408,7 +727,10 @@ async function openCloudDriveView() {
       cloudDetail.value.tracks = res.tracks || []
       cloudDetail.value.hasMore = Boolean(res.hasMore)
       cloudDetail.value.loading = false
-      void nextTick(() => attachInfiniteObserver())
+      void nextTick(() => {
+        attachInfiniteObserver()
+        checkAutoLoadMore()
+      })
     }
   } catch (err) {
     if (cloudDetail.value) cloudDetail.value.loading = false
@@ -440,13 +762,36 @@ async function loadMoreCloudTracks() {
   } catch (err) {
     notify('error', err)
   } finally {
-    if (cloudDetail.value) cloudDetail.value.loadingMore = false
+    if (cloudDetail.value) {
+      cloudDetail.value.loadingMore = false
+      void nextTick(() => checkAutoLoadMore())
+    }
   }
 }
 
-// 0ms Artist & Album Detail
-async function openArtistDetailView(seed: { id: string; name: string; avatarUrl?: string }) {
-  pushSubPageSetup()
+// 0ms Artist & Album Detail (Supports Cross-Tab Origin & Artist -> Album -> Artist Back Stack)
+async function openArtistDetailView(
+  seed: { id: string; name: string; avatarUrl?: string },
+  opts?: { direction?: 'push' | 'pop'; fromTab?: 'library' | 'report' },
+) {
+  if (opts?.fromTab) {
+    saveCurrentStageScroll()
+    crossTabOrigin.value = {
+      tab: opts.fromTab,
+      label: opts.fromTab === 'library' ? '我的曲库' : '听歌报告',
+    }
+    playlistDetail.value = null
+    cloudDetail.value = null
+    currentTab.value = 'explore'
+  }
+  if (opts?.direction === 'pop') {
+    stageTransitionName.value = 'am-nav-pop'
+  } else {
+    if (!opts?.fromTab) saveCurrentStageScroll()
+    stageTransitionName.value = 'am-nav-push'
+    pendingScrollTop.value = 0
+  }
+  bioExpanded.value = false
   albumDetail.value = null
   artistDetail.value = {
     artist: {
@@ -481,19 +826,48 @@ async function openArtistDetailView(seed: { id: string; name: string; avatarUrl?
   }
 }
 
-async function openAlbumDetailView(seed: {
-  id: string
-  title: string
-  artistName?: string
-  artworkUrl?: string
-}) {
-  pushSubPageSetup()
+async function openAlbumDetailView(
+  seed: {
+    id: string
+    title: string
+    artistName?: string
+    artistId?: string
+    artworkUrl?: string
+  },
+  opts?: { fromArtist?: boolean; fromTab?: 'library' | 'report' },
+) {
+  if (!seed.id) return
+  if (opts?.fromTab) {
+    saveCurrentStageScroll()
+    crossTabOrigin.value = {
+      tab: opts.fromTab,
+      label: opts.fromTab === 'library' ? '我的曲库' : '听歌报告',
+    }
+    playlistDetail.value = null
+    cloudDetail.value = null
+    currentTab.value = 'explore'
+  } else {
+    saveCurrentStageScroll()
+  }
+  if (opts?.fromArtist && artistDetail.value) {
+    previousArtistBeforeAlbum.value = {
+      id: artistDetail.value.artist.id,
+      name: artistDetail.value.artist.name,
+      avatarUrl: artistDetail.value.artist.avatarUrl,
+    }
+  } else if (!opts?.fromArtist) {
+    previousArtistBeforeAlbum.value = null
+  }
+  stageTransitionName.value = 'am-nav-push'
+  pendingScrollTop.value = 0
+  bioExpanded.value = false
   artistDetail.value = null
   albumDetail.value = {
     album: {
       id: seed.id,
       title: seed.title,
       artistName: seed.artistName || '',
+      artistId: seed.artistId,
       artworkUrl: seed.artworkUrl || '',
     },
     tracks: [],
@@ -522,8 +896,8 @@ async function handlePlayTrackList(list: HubSerializedTrack[], target?: HubSeria
   if (!list.length) return
   try {
     await playTracksAction({
-      refs: list.map((t) => toCompactTrackRef(t.ref)),
-      ...(target ? { ref: toCompactTrackRef(target.ref) } : {}),
+      refs: list.map((t) => toCompactTrackRef(t.ref, t.title, t.artist)),
+      ...(target ? { ref: toCompactTrackRef(target.ref, target.title, target.artist) } : {}),
     })
   } catch (err) {
     notify('error', err)
@@ -538,6 +912,22 @@ async function handleSearchExplore() {
   })
 }
 
+async function clearExploreSearch() {
+  searchKeyword.value = ''
+  await loadHubState({ activeTab: 'explore' }).catch(() => {})
+}
+
+async function handleConfirmSyncLikes() {
+  await runTask(async () => {
+    const r = await syncFavoritesAction({ removeStale: syncRemoveStale.value })
+    syncLikesModalOpen.value = false
+    notify(
+      'success',
+      `已同步酷狗「我喜欢」（共 ${r.totalKgLikes} 首，新增 ${r.added} 首${r.removed ? `，移除 ${r.removed} 首` : ''}）`,
+    )
+  })
+}
+
 async function handleCreatePlaylistSubmit() {
   const name = newPlaylistName.value.trim()
   if (!name) {
@@ -549,6 +939,15 @@ async function handleCreatePlaylistSubmit() {
     createModalOpen.value = false
     newPlaylistName.value = ''
   }, `已创建酷狗歌单「${name}」`)
+}
+
+async function handleConfirmDeletePlaylist() {
+  const target = pendingDeletePlaylist.value
+  if (!target?.listid) return
+  await runTask(async () => {
+    await deleteKgPlaylistAction({ listid: target.listid! })
+    pendingDeletePlaylist.value = null
+  }, `已删除自建歌单「${target.name}」`)
 }
 
 const ownedKgPlaylists = computed(() =>
@@ -593,143 +992,115 @@ const activeReportTracks = computed(() => {
   return rep.recentTracks?.length ? rep.recentTracks : rep.rankTracks || []
 })
 
-function openTrackContextMenu(ev: MouseEvent, list: HubSerializedTrack[], track: HubSerializedTrack) {
-  ctxMenuX.value = ev.clientX
-  ctxMenuY.value = ev.clientY
-  ctxMenuHeader.value = {
-    title: track.title,
-    subtitle: track.artist,
-    coverUrl: track.artworkUrl || undefined,
+async function copyTextSafe(text: string, label: string) {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      notify('success', `已复制${label}`)
+      return
+    }
+  } catch {
+    // Fallback below
   }
-  ctxMenuActions = {
-    play: () => void handlePlayTrackList(list, track),
-    roam: () =>
-      void runTask(
-        async () => {
-          await startRadioAction({ mode: 'current', seedTrack: toPlainJson(track) })
-        },
-        `已开启「${track.title}」相似漫游电台`,
-      ),
-    like: () =>
-      void runTask(async () => {
-        const res = await likeKgTrackAction({
-          hash: track.hash,
-          liked: true,
-          title: track.title,
-          artist: track.artist,
-        })
-        if (res?.message) notify('success', res.message)
-      }),
-    artist: () => {
-      if (!track.artists?.[0]) return
-      currentTab.value = 'explore'
-      void openArtistDetailView({
-        id: track.artists[0].mid || track.artists[0].name,
-        name: track.artists[0].name,
-        avatarUrl: track.artworkUrl,
-      })
+  notify('info', `${label}：${text}`)
+}
+
+function openTrackContextMenu(
+  ev: MouseEvent,
+  list: HubSerializedTrack[],
+  track: HubSerializedTrack,
+  originTab?: 'library' | 'report',
+) {
+  const primaryArtist = track.artists?.[0]
+  ctxMenu.value = {
+    open: true,
+    x: ev.clientX,
+    y: ev.clientY,
+    header: {
+      title: track.title,
+      subtitle: track.artist || track.albumTitle,
+      coverUrl: track.artworkUrl || undefined,
     },
-    album: () => {
-      if (!track.albumMid) return
-      currentTab.value = 'explore'
-      void openAlbumDetailView({
-        id: track.albumMid,
-        title: track.albumTitle || track.title,
-        artistName: track.artist,
-        artworkUrl: track.artworkUrl,
-      })
-    },
-    copy: () => {
-      void navigator.clipboard?.writeText(`${track.title} - ${track.artist}`)
-      notify('success', '已复制歌曲信息')
+    items: [
+      { id: 'play', label: '立即播放', icon: markRaw(Play) },
+      { id: 'roam', label: '以此曲开启相似漫游', icon: markRaw(Radio) },
+      {
+        id: 'like',
+        label: '收藏到酷狗音乐「我喜欢」',
+        icon: markRaw(Heart),
+        disabled: !state.value?.signedIn,
+        dividerBefore: true,
+      },
+      {
+        id: 'artist',
+        label: primaryArtist?.name ? `查看歌手 · ${primaryArtist.name}` : '查看歌手',
+        icon: markRaw(UserRound),
+        disabled: !primaryArtist?.mid && !primaryArtist?.name,
+        dividerBefore: true,
+      },
+      {
+        id: 'album',
+        label: track.albumTitle ? `查看专辑 · ${track.albumTitle}` : '查看专辑',
+        icon: markRaw(Disc3),
+        disabled: !track.albumMid,
+      },
+      { id: 'copy', label: '复制歌曲信息', icon: markRaw(Copy), dividerBefore: true },
+    ],
+    handlers: {
+      play: () => handlePlayTrackList(list, track),
+      roam: () =>
+        runTask(
+          async () => {
+            await startRadioAction({ mode: 'current', seedTrack: toPlainJson(track) })
+          },
+          `已围绕「${track.title}」开启相似漫游`,
+        ),
+      like: () =>
+        runTask(async () => {
+          const res = await likeKgTrackAction({
+            hash: track.hash,
+            liked: true,
+            title: track.title,
+            artist: track.artist,
+          })
+          if (res?.message) notify('success', res.message)
+        }),
+      artist: () => {
+        if (!primaryArtist) return
+        void openArtistDetailView(
+          {
+            id: primaryArtist.mid || primaryArtist.name,
+            name: primaryArtist.name,
+            avatarUrl: track.artworkUrl,
+          },
+          originTab ? { fromTab: originTab } : undefined,
+        )
+      },
+      album: () => {
+        if (!track.albumMid) return
+        void openAlbumDetailView(
+          {
+            id: track.albumMid,
+            title: track.albumTitle || track.title,
+            artistName: track.artist,
+            artworkUrl: track.artworkUrl,
+          },
+          originTab ? { fromTab: originTab } : undefined,
+        )
+      },
+      copy: () => copyTextSafe(`${track.title} - ${track.artist}`, '歌曲信息'),
     },
   }
-  const items: UiContextMenuItem[] = [
-    {
-      id: 'play',
-      label: '立即播放',
-      icon: markRaw(Play),
-    },
-    {
-      id: 'roam',
-      label: '以这首歌开始相似漫游',
-      icon: markRaw(Radio),
-    },
-    {
-      id: 'like',
-      label: '收藏到酷狗「我喜欢」',
-      icon: markRaw(Heart),
-    },
-  ]
-  if (track.artists?.[0]) {
-    items.push({
-      id: 'artist',
-      label: `查看歌手：${track.artists[0].name}`,
-      icon: markRaw(UserRound),
-      dividerBefore: true,
-    })
-  }
-  if (track.albumMid) {
-    items.push({
-      id: 'album',
-      label: `查看专辑：${track.albumTitle || '所属专辑'}`,
-      icon: markRaw(Disc3),
-    })
-  }
-  items.push({
-    id: 'copy',
-    label: '复制歌曲信息',
-    icon: markRaw(Copy),
-    dividerBefore: true,
-  })
-  ctxMenuItems.value = items
-  ctxMenuOpen.value = true
 }
 
 function openPlaylistContextMenu(ev: MouseEvent, pl: KgPlaylistSummary) {
-  ctxMenuX.value = ev.clientX
-  ctxMenuY.value = ev.clientY
-  ctxMenuHeader.value = {
-    title: pl.name,
-    subtitle: `${pl.trackCount} 首`,
-    coverUrl: pl.artworkUrl || undefined,
-    favorite: Boolean(pl.isFavorite),
-  }
-  ctxMenuActions = {
-    play: () =>
-      void runTask(async () => {
-        await playPlaylistAction({ id: pl.id, listid: pl.listid })
-      }),
-    open: () => void openPlaylistDetailView(pl),
-    pull: () =>
-      void runTask(async () => {
-        const res = await pullPlaylistToLocalAction({ playlistId: pl.id, name: pl.name })
-        notify('success', `已将「${res.name}」（${res.importedCount} 首）导入到本地歌单`)
-      }),
-    delete: () =>
-      void runTask(async () => {
-        if (pl.listid) await deleteKgPlaylistAction({ listid: pl.listid })
-      }, `已删除歌单「${pl.name}」`),
-  }
+  const canDelete = Boolean(pl.owned && !pl.isFavorite && pl.listid)
   const items: UiContextMenuItem[] = [
-    {
-      id: 'play',
-      label: '直接播放整张歌单',
-      icon: markRaw(Play),
-    },
-    {
-      id: 'open',
-      label: '查看歌单曲目',
-      icon: markRaw(ExternalLink),
-    },
-    {
-      id: 'pull',
-      label: '同步导入到本地歌单',
-      icon: markRaw(Download),
-      dividerBefore: true,
-    },
+    { id: 'play', label: '立即播放歌单', icon: markRaw(Play) },
+    { id: 'open', label: '查看歌单详情', icon: markRaw(ExternalLink) },
+    { id: 'pull', label: '导入到澜音本地歌单', icon: markRaw(Download), dividerBefore: true },
   ]
-  if (pl.owned && !pl.isFavorite && pl.listid) {
+  if (canDelete) {
     items.push({
       id: 'delete',
       label: '删除此自建歌单',
@@ -738,8 +1109,30 @@ function openPlaylistContextMenu(ev: MouseEvent, pl: KgPlaylistSummary) {
       dividerBefore: true,
     })
   }
-  ctxMenuItems.value = items
-  ctxMenuOpen.value = true
+  ctxMenu.value = {
+    open: true,
+    x: ev.clientX,
+    y: ev.clientY,
+    header: {
+      title: pl.name,
+      subtitle: `${pl.trackCount} 首 · ${pl.owned ? '自建歌单' : pl.author}`,
+      coverUrl: pl.artworkUrl || undefined,
+      favorite: Boolean(pl.isFavorite),
+    },
+    items,
+    handlers: {
+      play: () => handleDirectPlayPlaylist(pl),
+      open: () => openPlaylistDetailView(pl),
+      pull: () =>
+        runTask(async () => {
+          const res = await pullPlaylistToLocalAction({ playlistId: pl.id, name: pl.name })
+          notify('success', `已将「${res.name}」（${res.importedCount} 首）导入到本地歌单`)
+        }),
+      delete: () => {
+        pendingDeletePlaylist.value = pl
+      },
+    },
+  }
 }
 
 function attachInfiniteObserver() {
@@ -754,7 +1147,10 @@ function attachInfiniteObserver() {
         void loadMoreCloudTracks()
       }
     },
-    { rootMargin: '260px 0px' },
+    {
+      root: viewportRef.value ?? null,
+      rootMargin: '280px 0px',
+    },
   )
   infiniteObserver.observe(infiniteSentinelRef.value)
 }
@@ -763,171 +1159,261 @@ watch(infiniteSentinelRef, (el) => {
   if (el) attachInfiniteObserver()
 })
 
+function consumePendingExploreTarget(target = state.value?.pendingExploreTarget) {
+  if (!target?.mid) return
+  const key = `${state.value?.openSeq || 0}:${target.kind}:${target.mid}`
+  if (key === lastConsumedExploreKey) return
+  lastConsumedExploreKey = key
+  currentTab.value = 'explore'
+  if (target.kind === 'artist') {
+    void openArtistDetailView({
+      id: target.mid,
+      name: target.name || target.mid,
+      avatarUrl: target.avatarUrl || (target as any).artworkUrl,
+    })
+  } else if (target.kind === 'album') {
+    void openAlbumDetailView({
+      id: target.mid,
+      title: target.title || target.mid,
+      artistName: target.artistName,
+      artworkUrl: target.artworkUrl,
+    })
+  }
+}
+
 watch(
   () => state.value?.openSeq,
   () => {
-    if (state.value?.activeTab) {
+    if (state.value?.activeTab && !state.value?.pendingExploreTarget) {
       currentTab.value = state.value.activeTab
     }
-    const target = state.value?.pendingExploreTarget
-    if (target?.kind === 'artist') {
-      currentTab.value = 'explore'
-      void openArtistDetailView({
-        id: target.mid,
-        name: target.name || target.mid,
-        avatarUrl: target.avatarUrl,
-      })
-    } else if (target?.kind === 'album') {
-      currentTab.value = 'explore'
-      void openAlbumDetailView({
-        id: target.mid,
-        title: target.title || target.mid,
-        artistName: target.artistName,
-        artworkUrl: target.artworkUrl,
-      })
-    }
+    consumePendingExploreTarget(state.value?.pendingExploreTarget)
   },
 )
 
-onMounted(() => {
+onMounted(async () => {
+  if (typeof ResizeObserver !== 'undefined' && viewportRef.value) {
+    viewportResizeObserver = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect
+      const nowVisible = Boolean(rect && rect.width > 0 && rect.height > 0)
+      const wasVisible = isPageVisible
+      isPageVisible = nowVisible
+      if (!wasVisible && nowVisible) {
+        const saved = scrollPositions.get(activeStageKey.value)
+        if (saved && saved > 0) {
+          setViewportScrollInstant(saved)
+        }
+      }
+    })
+    viewportResizeObserver.observe(viewportRef.value)
+  }
+
   if (state.value?.activeTab) {
     currentTab.value = state.value.activeTab
   }
-  void loadHubState({ activeTab: currentTab.value }).catch(() => {})
+  consumePendingExploreTarget(state.value?.pendingExploreTarget)
+  await loadHubState({ activeTab: currentTab.value }).catch(() => {})
+  consumePendingExploreTarget(state.value?.pendingExploreTarget)
 
   foregroundPollTimer = setInterval(() => {
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
-    if (busyTask.value || isSubPageOpen.value) return
+    if (!isPageVisible || busyTask.value || isSubPageOpen.value) return
+    if (
+      syncLikesModalOpen.value ||
+      createModalOpen.value ||
+      pushModalOpen.value ||
+      pendingDeletePlaylist.value ||
+      ctxMenu.value.open
+    ) {
+      return
+    }
     void pollHubAction({ activeTab: currentTab.value }).catch(() => {})
   }, 25_000)
 })
 
 onBeforeUnmount(() => {
   infiniteObserver?.disconnect()
+  viewportResizeObserver?.disconnect()
   if (foregroundPollTimer) clearInterval(foregroundPollTimer)
 })
 </script>
 
 <template>
-  <div
-    ref="viewportRef"
-    class="am-viewport"
-    :class="{ 'is-isolated-frame': isIsolatedFrame }"
-    :data-theme="theme"
-  >
-    <div class="am-page-inner">
-      <!-- Top Sticky Header -->
-      <div class="am-hub-sticky">
-        <div class="am-account-bar">
-          <div class="am-account-left">
-            <img
-              v-if="state?.account?.avatarUrl"
-              :src="state.account.avatarUrl"
-              alt=""
-              class="am-avatar"
-            />
-            <div v-else class="am-avatar am-avatar-fallback">KG</div>
-            <div class="am-account-meta">
-              <div class="am-account-name-row">
-                <strong>{{ state?.signedIn ? state.account?.nickname : '未登录酷狗音乐' }}</strong>
-                <span
-                  v-if="state?.signedIn"
-                  class="am-badge"
-                  :class="state.account?.vipLevel !== 'FREE' ? 'am-badge-gold' : ''"
-                >
-                  {{ state.account?.vipLabel || '酷狗听友' }}
-                </span>
-              </div>
-              <span class="am-account-sub">
-                <template v-if="state?.signedIn">
-                  UID {{ state.account?.userid }} · 自动无感续期已守护
-                </template>
-                <template v-else-if="state?.authExpired">
-                  账号「{{ state.authExpiredAccountName || '当前账号' }}」登录已过期，请点击右侧重新登录
-                </template>
-                <template v-else>
-                  点击右上角账号胶囊扫码登录，解锁个人歌单、云盘、听歌等级报告与 VIP 音质
-                </template>
+  <div ref="viewportRef" class="am-viewport" :data-theme="theme" @scroll="handleViewportScroll">
+    <!-- Frosted Glass Sticky Header (Identical to QQ & NetEase Plugins) -->
+    <header class="am-hub-sticky">
+      <div class="am-hub-sticky-inner">
+        <div class="am-profile-chip">
+          <img
+            v-if="state?.account?.avatarUrl"
+            :src="state.account.avatarUrl"
+            class="am-profile-avatar"
+            alt=""
+          />
+          <div v-else class="am-profile-avatar fallback">
+            <UserRound :size="18" />
+          </div>
+          <div class="am-profile-meta">
+            <div class="am-profile-name-row">
+              <span class="am-profile-name">
+                {{
+                  state?.signedIn
+                    ? state.account?.nickname
+                    : state?.authExpired && state.authExpiredAccountName
+                      ? state.authExpiredAccountName
+                      : '酷狗音乐'
+                }}
+              </span>
+              <span
+                v-if="state?.signedIn && state.account?.vipLevel === 'SVIP'"
+                class="am-badge gold"
+              >
+                {{ state.account?.vipLabel || '超级 VIP' }}
+              </span>
+              <span
+                v-else-if="state?.signedIn && state.account?.vipLevel && state.account.vipLevel !== 'FREE'"
+                class="am-badge accent"
+              >
+                {{ state.account?.vipLabel || '豪华 VIP' }}
+              </span>
+              <span v-else-if="state?.authExpired && !state?.signedIn" class="am-badge gold">
+                登录已过期
               </span>
             </div>
-          </div>
-
-          <div class="am-account-actions">
-            <UiButton
-              v-if="state?.signedIn"
-              variant="secondary"
-              size="sm"
-              pill
-              :loading="vipClaimBusy"
-              @click="handleClaimYouthVip"
-            >
-              <CalendarCheck2 v-if="!vipClaimBusy" :size="13" />
-              <span>概念版 VIP 签到</span>
-            </UiButton>
-            <UiButton
-              v-if="!state?.signedIn"
-              variant="primary"
-              size="sm"
-              pill
-              :loading="reloginBusy"
-              @click="handleOpenRelogin"
-            >
-              <span>{{ state?.authExpired ? '重新登录' : '立即登录' }}</span>
-            </UiButton>
-            <UiButton
-              v-if="state?.radio?.active"
-              variant="ghost"
-              size="sm"
-              pill
-              @click="runTask(() => stopRadioAction({ restore: true }).then(() => {}), '已退出电台并恢复原队列')"
-            >
-              <RotateCcw :size="13" />
-              <span>还原队列</span>
-            </UiButton>
+            <span class="am-profile-sub">
+              {{
+                state?.signedIn
+                  ? `酷狗 ID ${state.account?.userid} · 自动无感续期守护中`
+                  : state?.authExpired
+                    ? '登录凭据已失效，请点击右侧按钮重新扫码或输入 Cookie 登录'
+                    : '右上角账号菜单登录可同步歌单、个人云盘与蝰蛇高音质曲库'
+              }}
+            </span>
           </div>
         </div>
 
-        <div class="am-hub-nav-row">
+        <div class="am-hub-nav-right">
+          <UiButton
+            v-if="state?.signedIn"
+            variant="secondary"
+            size="sm"
+            pill
+            :loading="vipClaimBusy"
+            title="每日签到领取酷狗概念版畅听 VIP"
+            @click="handleClaimYouthVip"
+          >
+            <CalendarCheck2 v-if="!vipClaimBusy" :size="13" />
+            <span>概念版 VIP 签到</span>
+          </UiButton>
+
+          <UiButton
+            v-if="!state?.signedIn"
+            variant="primary"
+            size="sm"
+            pill
+            :loading="reloginBusy"
+            @click="handleOpenRelogin"
+          >
+            <span>{{ state?.authExpired ? '重新登录' : '立即登录' }}</span>
+          </UiButton>
+
+          <button
+            v-if="state?.radio?.active"
+            type="button"
+            class="am-live-radio-pill"
+            title="点击退出漫游并还原原队列"
+            @click="runTask(() => stopRadioAction({ restore: true }), '已退出漫游并恢复原播放队列')"
+          >
+            <span class="am-eq"><span /><span /><span /><span /></span>
+            <span>漫游中 · 退出还原</span>
+            <RotateCcw :size="12" />
+          </button>
+
           <UiTabs
             :model-value="currentTab"
-            :options="hubTabs"
+            :options="navTabs"
             @update:model-value="handleSelectTab"
           />
+
+          <UiButton
+            variant="ghost"
+            size="icon"
+            :loading="busyTask"
+            title="刷新当前视图"
+            @click="forceRefreshCurrentView()"
+          >
+            <RefreshCw v-if="!busyTask" :size="14.5" />
+          </UiButton>
         </div>
       </div>
+    </header>
 
-      <!-- Sub-page vs Main Tab Content Transition -->
+    <div class="am-page-inner">
       <Transition
-        name="am-fade-slide"
+        :name="stageTransitionName"
         mode="out-in"
-        @before-enter="onViewTransitionBeforeEnter"
+        @before-leave="onStageBeforeLeave"
+        @enter="onStageEnter"
+        @after-enter="onStageAfterEnter"
+        @enter-cancelled="onStageAfterEnter"
       >
-        <!-- SUB-PAGE 1: Playlist Detail -->
-        <div v-if="playlistDetail" :key="`pl-${playlistDetail.id}`" class="am-tab-body">
-          <div class="am-subpage-bar">
-            <UiButton variant="ghost" size="sm" pill @click="closeAllSubPages">
-              <ArrowLeft :size="14" />
-              <span>返回我的曲库</span>
-            </UiButton>
-          </div>
+        <!-- ================================================================
+             SUB-PAGE 1: Editorial Playlist Detail (0ms Prefilled Hero + Skeleton)
+             ================================================================ -->
+        <div
+          v-if="playlistDetail"
+          :key="`pl:${playlistDetail.id}`"
+          class="am-tab-body am-detail-page"
+        >
+          <nav class="am-breadcrumb-bar">
+            <button type="button" class="am-back-pill" @click="closeSubPagesToRoot('library')">
+              <ArrowLeft :size="14.5" />
+              <span>我的曲库</span>
+            </button>
+          </nav>
 
-          <div class="am-detail-hero">
+          <div class="am-editorial-hero">
+            <div
+              v-if="playlistDetail.cover"
+              class="am-editorial-glow"
+              :style="{ backgroundImage: `url(${playlistDetail.cover})` }"
+            />
             <img
               v-if="playlistDetail.cover"
               :src="playlistDetail.cover"
               alt=""
-              class="am-detail-cover"
+              class="am-editorial-art album"
             />
-            <div v-else class="am-detail-cover am-detail-cover-placeholder">
-              <Heart v-if="playlistDetail.isFavorite" :size="36" />
-              <Disc3 v-else :size="36" />
+            <div v-else class="am-editorial-art album am-editorial-art-fallback">
+              <Heart v-if="playlistDetail.isFavorite" :size="44" />
+              <Disc3 v-else :size="44" />
             </div>
-            <div class="am-detail-copy">
-              <span class="am-detail-kicker">{{ playlistDetail.owned ? '个人酷狗歌单' : '收藏歌单' }}</span>
-              <h2 class="am-detail-title">{{ playlistDetail.title }}</h2>
-              <p class="am-detail-sub">{{ playlistDetail.author }} · 共 {{ playlistDetail.trackCount }} 首</p>
-              <p v-if="playlistDetail.description" class="am-detail-desc">{{ playlistDetail.description }}</p>
-              <div class="am-detail-actions">
+
+            <div class="am-editorial-copy">
+              <div class="am-editorial-eyebrow">
+                {{
+                  playlistDetail.isFavorite
+                    ? 'FAVORITES · 我喜欢'
+                    : playlistDetail.owned
+                      ? 'PLAYLIST · 自建歌单'
+                      : 'COLLECTION · 收藏歌单'
+                }}
+              </div>
+              <h2 class="am-editorial-title">{{ playlistDetail.title }}</h2>
+              <div class="am-editorial-meta">
+                <span>{{ playlistDetail.author }}</span>
+                <span>·</span>
+                <span>共 {{ playlistDetail.trackCount }} 首曲目</span>
+              </div>
+              <p
+                v-if="playlistDetail.description"
+                class="am-editorial-bio"
+                :class="{ expanded: bioExpanded }"
+                @click="bioExpanded = !bioExpanded"
+              >
+                {{ playlistDetail.description }}
+              </p>
+              <div class="am-editorial-actions">
                 <UiButton
                   variant="primary"
                   size="md"
@@ -935,7 +1421,7 @@ onBeforeUnmount(() => {
                   :disabled="!playlistDetail.tracks.length"
                   @click="handlePlayTrackList(playlistDetail.tracks)"
                 >
-                  <Play :size="14" />
+                  <Play :size="14" fill="currentColor" />
                   <span>播放全部</span>
                 </UiButton>
                 <UiButton
@@ -960,19 +1446,56 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
+          <div v-if="playlistDetail.tracks.length > 8" class="am-detail-filter-row">
+            <div class="am-spotlight-capsule compact">
+              <Search :size="14" class="am-spotlight-icon" />
+              <input
+                v-model="playlistTrackFilter"
+                type="text"
+                class="am-spotlight-input"
+                placeholder="在当前歌单中筛选歌名、歌手或专辑…"
+              />
+              <button
+                v-if="playlistTrackFilter"
+                type="button"
+                class="am-spotlight-clear"
+                @click="playlistTrackFilter = ''"
+              >
+                <X :size="13" />
+              </button>
+            </div>
+          </div>
+
           <TrackListSkeleton v-if="playlistDetail.loading" :rows="8" />
-          <div v-else-if="playlistDetail.tracks.length" class="am-album-tracklist">
+          <div v-else-if="filteredPlaylistTracks.length" class="am-album-tracklist">
             <TrackRow
-              v-for="(track, idx) in playlistDetail.tracks"
+              v-for="(track, idx) in filteredPlaylistTracks"
               :key="track.id"
               :track="track"
               :index="idx"
-              @play="handlePlayTrackList(playlistDetail.tracks, track)"
-              @open-artist="(id, name) => openArtistDetailView({ id, name: name || track.artist, avatarUrl: track.artworkUrl })"
-              @open-album="(id, title, cover, artist) => openAlbumDetailView({ id, title: title || track.albumTitle, artistName: artist || track.artist, artworkUrl: cover || track.artworkUrl })"
-              @contextmenu="(ev) => openTrackContextMenu(ev, playlistDetail!.tracks, track)"
+              @play="handlePlayTrackList(filteredPlaylistTracks, track)"
+              @open-artist="
+                (id, name) =>
+                  openArtistDetailView(
+                    { id: id || name || track.artist, name: name || track.artist, avatarUrl: track.artworkUrl },
+                    { fromTab: 'library' },
+                  )
+              "
+              @open-album="
+                (id, title, cover, artist) =>
+                  openAlbumDetailView(
+                    {
+                      id,
+                      title: title || track.albumTitle,
+                      artistName: artist || track.artist,
+                      artworkUrl: cover || track.artworkUrl,
+                    },
+                    { fromTab: 'library' },
+                  )
+              "
+              @contextmenu="(ev) => openTrackContextMenu(ev, filteredPlaylistTracks, track, 'library')"
             />
-            <div ref="infiniteSentinelRef" class="am-infinite-sentinel">
+            <div v-if="!playlistTrackFilter" ref="infiniteSentinelRef" class="am-infinite-sentinel">
               <template v-if="playlistDetail.loadingMore">
                 <Loader2 :size="14" class="am-spin" />
                 <span>正在加载更多曲目…</span>
@@ -982,32 +1505,40 @@ onBeforeUnmount(() => {
               </span>
             </div>
           </div>
-          <div v-else class="am-empty-box">该歌单暂无曲目</div>
+          <div v-else class="am-empty-inline">
+            {{ playlistTrackFilter ? '没有匹配筛选条件的曲目' : '该歌单暂无曲目' }}
+          </div>
         </div>
 
-        <!-- SUB-PAGE 2: Personal Cloud Disk -->
-        <div v-else-if="cloudDetail" key="cloud-detail" class="am-tab-body">
-          <div class="am-subpage-bar">
-            <UiButton variant="ghost" size="sm" pill @click="closeAllSubPages">
-              <ArrowLeft :size="14" />
-              <span>返回我的曲库</span>
-            </UiButton>
-          </div>
+        <!-- ================================================================
+             SUB-PAGE 2: Personal Cloud Disk Detail
+             ================================================================ -->
+        <div v-else-if="cloudDetail" key="cloud:root" class="am-tab-body am-detail-page">
+          <nav class="am-breadcrumb-bar">
+            <button type="button" class="am-back-pill" @click="closeSubPagesToRoot('library')">
+              <ArrowLeft :size="14.5" />
+              <span>我的曲库</span>
+            </button>
+          </nav>
 
-          <div class="am-detail-hero">
-            <div class="am-detail-cover am-detail-cover-placeholder">
-              <Cloud :size="38" />
+          <div class="am-editorial-hero">
+            <div class="am-editorial-art album am-editorial-art-fallback">
+              <Cloud :size="46" />
             </div>
-            <div class="am-detail-copy">
-              <span class="am-detail-kicker">PERSONAL CLOUD · 个人音乐云盘</span>
-              <h2 class="am-detail-title">我的酷狗音乐云盘</h2>
-              <p class="am-detail-sub">
-                共 {{ cloudDetail.count }} 首云盘曲目
+            <div class="am-editorial-copy">
+              <div class="am-editorial-eyebrow">PERSONAL CLOUD · 个人音乐云盘</div>
+              <h2 class="am-editorial-title">我的酷狗音乐云盘</h2>
+              <div class="am-editorial-meta">
+                <span>共 {{ cloudDetail.count }} 首云盘曲目</span>
                 <template v-if="cloudDetail.maxSizeBytes > 0">
-                  · 已用 {{ formatBytes(cloudDetail.sizeBytes) }} / {{ formatBytes(cloudDetail.maxSizeBytes) }}
+                  <span>·</span>
+                  <span>
+                    已用 {{ formatBytes(cloudDetail.sizeBytes) }} /
+                    {{ formatBytes(cloudDetail.maxSizeBytes) }}
+                  </span>
                 </template>
-              </p>
-              <div class="am-detail-actions">
+              </div>
+              <div class="am-editorial-actions">
                 <UiButton
                   variant="primary"
                   size="md"
@@ -1015,7 +1546,7 @@ onBeforeUnmount(() => {
                   :disabled="!cloudDetail.tracks.length"
                   @click="handlePlayTrackList(cloudDetail.tracks)"
                 >
-                  <Play :size="14" />
+                  <Play :size="14" fill="currentColor" />
                   <span>播放全部云盘歌曲</span>
                 </UiButton>
               </div>
@@ -1030,46 +1561,90 @@ onBeforeUnmount(() => {
               :track="track"
               :index="idx"
               @play="handlePlayTrackList(cloudDetail.tracks, track)"
-              @open-artist="(id, name) => openArtistDetailView({ id, name: name || track.artist, avatarUrl: track.artworkUrl })"
-              @open-album="(id, title, cover, artist) => openAlbumDetailView({ id, title: title || track.albumTitle, artistName: artist || track.artist, artworkUrl: cover || track.artworkUrl })"
-              @contextmenu="(ev) => openTrackContextMenu(ev, cloudDetail!.tracks, track)"
+              @open-artist="
+                (id, name) =>
+                  openArtistDetailView(
+                    { id: id || name || track.artist, name: name || track.artist, avatarUrl: track.artworkUrl },
+                    { fromTab: 'library' },
+                  )
+              "
+              @open-album="
+                (id, title, cover, artist) =>
+                  openAlbumDetailView(
+                    {
+                      id,
+                      title: title || track.albumTitle,
+                      artistName: artist || track.artist,
+                      artworkUrl: cover || track.artworkUrl,
+                    },
+                    { fromTab: 'library' },
+                  )
+              "
+              @contextmenu="(ev) => openTrackContextMenu(ev, cloudDetail!.tracks, track, 'library')"
             />
             <div ref="infiniteSentinelRef" class="am-infinite-sentinel">
               <template v-if="cloudDetail.loadingMore">
                 <Loader2 :size="14" class="am-spin" />
                 <span>正在加载更多云盘曲目…</span>
               </template>
+              <span v-else-if="!cloudDetail.hasMore && cloudDetail.tracks.length > 20">
+                已加载全部 {{ cloudDetail.tracks.length }} 首云盘曲目
+              </span>
             </div>
           </div>
-          <div v-else class="am-empty-box">你的酷狗音乐云盘暂无上传歌曲</div>
+          <div v-else class="am-empty-inline">你的酷狗音乐云盘暂无上传歌曲</div>
         </div>
 
-        <!-- SUB-PAGE 3: Artist Detail -->
-        <div v-else-if="artistDetail" :key="`ar-${artistDetail.artist.id}`" class="am-tab-body">
-          <div class="am-subpage-bar">
-            <UiButton variant="ghost" size="sm" pill @click="closeAllSubPages">
-              <ArrowLeft :size="14" />
-              <span>返回歌手与专辑</span>
-            </UiButton>
-          </div>
+        <!-- ================================================================
+             SUB-PAGE 3: Editorial Artist Detail
+             ================================================================ -->
+        <div
+          v-else-if="artistDetail"
+          :key="`artist:${artistDetail.artist.id}`"
+          class="am-tab-body am-detail-page"
+        >
+          <nav class="am-breadcrumb-bar">
+            <button type="button" class="am-back-pill" @click="handleBackFromArtist">
+              <ArrowLeft :size="14.5" />
+              <span>{{ crossTabOrigin ? crossTabOrigin.label : '歌手与专辑' }}</span>
+            </button>
+          </nav>
 
-          <div class="am-detail-hero">
+          <div class="am-editorial-hero">
+            <div
+              v-if="artistDetail.artist.avatarUrl"
+              class="am-editorial-glow"
+              :style="{ backgroundImage: `url(${artistDetail.artist.avatarUrl})` }"
+            />
             <img
               v-if="artistDetail.artist.avatarUrl"
               :src="artistDetail.artist.avatarUrl"
               alt=""
-              class="am-detail-cover round"
+              class="am-editorial-art artist"
             />
-            <div v-else class="am-detail-cover round am-detail-cover-placeholder">
-              <UserRound :size="36" />
+            <div v-else class="am-editorial-art artist am-editorial-art-fallback">
+              <UserRound :size="46" />
             </div>
-            <div class="am-detail-copy">
-              <span class="am-detail-kicker">ARTIST · 歌手主页</span>
-              <h2 class="am-detail-title">{{ artistDetail.artist.name }}</h2>
-              <p v-if="artistDetail.artist.description" class="am-detail-desc clamp-3">
+
+            <div class="am-editorial-copy">
+              <div class="am-editorial-eyebrow">ARTIST · 歌手主页</div>
+              <h2 class="am-editorial-title">{{ artistDetail.artist.name }}</h2>
+              <div class="am-editorial-meta">
+                <span v-if="artistDetail.artist.songCount">{{ artistDetail.artist.songCount }} 首单曲</span>
+                <template v-if="artistDetail.artist.songCount && artistDetail.artist.albumCount">
+                  <span>·</span>
+                </template>
+                <span v-if="artistDetail.artist.albumCount">{{ artistDetail.artist.albumCount }} 张专辑</span>
+              </div>
+              <p
+                v-if="artistDetail.artist.description"
+                class="am-editorial-bio"
+                :class="{ expanded: bioExpanded }"
+                @click="bioExpanded = !bioExpanded"
+              >
                 {{ artistDetail.artist.description }}
               </p>
-              <div class="am-detail-actions">
+              <div class="am-editorial-actions">
                 <UiButton
                   variant="primary"
                   size="md"
@@ -1077,7 +1652,7 @@ onBeforeUnmount(() => {
                   :disabled="!artistDetail.topTracks.length"
                   @click="handlePlayTrackList(artistDetail.topTracks)"
                 >
-                  <Play :size="14" />
+                  <Play :size="14" fill="currentColor" />
                   <span>播放热门代表作</span>
                 </UiButton>
               </div>
@@ -1086,24 +1661,40 @@ onBeforeUnmount(() => {
 
           <TrackListSkeleton v-if="artistDetail.loading" :rows="6" />
           <template v-else>
-            <section v-if="artistDetail.topTracks.length" class="am-hub-sec">
-              <h3 class="am-sec-h3">热门单曲</h3>
-              <div class="am-album-tracklist">
+            <div v-if="artistDetail.topTracks.length" class="am-section">
+              <div class="am-section-head">
+                <h3 class="am-section-title">热门单曲</h3>
+              </div>
+              <div class="am-tracks-two-col">
                 <TrackRow
                   v-for="(track, idx) in artistDetail.topTracks"
                   :key="track.id"
                   :track="track"
                   :index="idx"
                   @play="handlePlayTrackList(artistDetail.topTracks, track)"
-                  @open-album="(id, title, cover, artist) => openAlbumDetailView({ id, title: title || track.albumTitle, artistName: artist || track.artist, artworkUrl: cover || track.artworkUrl })"
+                  @open-album="
+                    (id, title, cover, artist) =>
+                      openAlbumDetailView(
+                        {
+                          id,
+                          title: title || track.albumTitle,
+                          artistName: artist || track.artist,
+                          artistId: artistDetail!.artist.id,
+                          artworkUrl: cover || track.artworkUrl,
+                        },
+                        { fromArtist: true },
+                      )
+                  "
                   @contextmenu="(ev) => openTrackContextMenu(ev, artistDetail!.topTracks, track)"
                 />
               </div>
-            </section>
+            </div>
 
-            <section v-if="artistDetail.albums.length" class="am-hub-sec">
-              <h3 class="am-sec-h3">代表专辑</h3>
-              <div class="am-hub-grid">
+            <div v-if="artistDetail.albums.length" class="am-section">
+              <div class="am-section-head">
+                <h3 class="am-section-title">代表专辑</h3>
+              </div>
+              <div class="am-cover-grid">
                 <ArtworkCard
                   v-for="alb in artistDetail.albums"
                   :key="alb.id"
@@ -1111,49 +1702,105 @@ onBeforeUnmount(() => {
                   :subtitle="alb.releaseDate || alb.artistName"
                   :artwork-url="alb.artworkUrl"
                   @open="
-                    openAlbumDetailView({
-                      id: alb.id,
-                      title: alb.title,
-                      artistName: alb.artistName,
-                      artworkUrl: alb.artworkUrl,
-                    })
+                    openAlbumDetailView(
+                      {
+                        id: alb.id,
+                        title: alb.title,
+                        artistName: alb.artistName,
+                        artistId: artistDetail!.artist.id,
+                        artworkUrl: alb.artworkUrl,
+                      },
+                      { fromArtist: true },
+                    )
                   "
                 />
               </div>
-            </section>
+            </div>
           </template>
         </div>
 
-        <!-- SUB-PAGE 4: Album Detail -->
-        <div v-else-if="albumDetail" :key="`al-${albumDetail.album.id}`" class="am-tab-body">
-          <div class="am-subpage-bar">
-            <UiButton variant="ghost" size="sm" pill @click="closeAllSubPages">
-              <ArrowLeft :size="14" />
-              <span>返回歌手与专辑</span>
-            </UiButton>
-          </div>
+        <!-- ================================================================
+             SUB-PAGE 4: Editorial Album Detail
+             ================================================================ -->
+        <div
+          v-else-if="albumDetail"
+          :key="`album:${albumDetail.album.id}`"
+          class="am-tab-body am-detail-page"
+        >
+          <nav class="am-breadcrumb-bar">
+            <button type="button" class="am-back-pill" @click="handleBackFromAlbum">
+              <ArrowLeft :size="14.5" />
+              <span>
+                {{
+                  previousArtistBeforeAlbum
+                    ? previousArtistBeforeAlbum.name
+                    : crossTabOrigin
+                      ? crossTabOrigin.label
+                      : '歌手与专辑'
+                }}
+              </span>
+            </button>
+            <button
+              v-if="previousArtistBeforeAlbum"
+              type="button"
+              class="am-crumb-root"
+              @click="closeSubPagesToRoot('explore')"
+            >
+              返回探索首页
+            </button>
+          </nav>
 
-          <div class="am-detail-hero">
+          <div class="am-editorial-hero">
+            <div
+              v-if="albumDetail.album.artworkUrl"
+              class="am-editorial-glow"
+              :style="{ backgroundImage: `url(${albumDetail.album.artworkUrl})` }"
+            />
             <img
               v-if="albumDetail.album.artworkUrl"
               :src="albumDetail.album.artworkUrl"
               alt=""
-              class="am-detail-cover"
+              class="am-editorial-art album"
             />
-            <div v-else class="am-detail-cover am-detail-cover-placeholder">
-              <Disc3 :size="36" />
+            <div v-else class="am-editorial-art album am-editorial-art-fallback">
+              <Disc3 :size="46" />
             </div>
-            <div class="am-detail-copy">
-              <span class="am-detail-kicker">ALBUM · 专辑详情</span>
-              <h2 class="am-detail-title">{{ albumDetail.album.title }}</h2>
-              <p class="am-detail-sub">
-                {{ albumDetail.album.artistName }}
-                <template v-if="albumDetail.album.releaseDate"> · {{ albumDetail.album.releaseDate }}</template>
-              </p>
-              <p v-if="albumDetail.album.description" class="am-detail-desc clamp-3">
+
+            <div class="am-editorial-copy">
+              <div class="am-editorial-eyebrow">ALBUM · 专辑详情</div>
+              <h2 class="am-editorial-title">{{ albumDetail.album.title }}</h2>
+              <div class="am-editorial-meta">
+                <button
+                  v-if="albumDetail.album.artistName"
+                  type="button"
+                  class="am-author-link"
+                  @click="
+                    openArtistDetailView({
+                      id: albumDetail.album.artistId || albumDetail.album.artistName,
+                      name: albumDetail.album.artistName,
+                    })
+                  "
+                >
+                  {{ albumDetail.album.artistName }}
+                </button>
+                <template v-if="albumDetail.album.releaseDate">
+                  <span>·</span>
+                  <span>{{ albumDetail.album.releaseDate }}</span>
+                </template>
+                <template v-if="albumDetail.tracks.length">
+                  <span>·</span>
+                  <span>{{ albumDetail.tracks.length }} 首曲目</span>
+                </template>
+              </div>
+              <p
+                v-if="albumDetail.album.description"
+                class="am-editorial-bio"
+                :class="{ expanded: bioExpanded }"
+                @click="bioExpanded = !bioExpanded"
+              >
                 {{ albumDetail.album.description }}
               </p>
-              <div class="am-detail-actions">
+              <div class="am-editorial-actions">
                 <UiButton
                   variant="primary"
                   size="md"
@@ -1161,7 +1808,7 @@ onBeforeUnmount(() => {
                   :disabled="!albumDetail.tracks.length"
                   @click="handlePlayTrackList(albumDetail.tracks)"
                 >
-                  <Play :size="14" />
+                  <Play :size="14" fill="currentColor" />
                   <span>播放整张专辑</span>
                 </UiButton>
               </div>
@@ -1177,57 +1824,75 @@ onBeforeUnmount(() => {
               :index="idx"
               :show-cover="false"
               @play="handlePlayTrackList(albumDetail.tracks, track)"
-              @open-artist="(id, name) => openArtistDetailView({ id, name: name || track.artist, avatarUrl: track.artworkUrl })"
+              @open-artist="
+                (id, name) =>
+                  openArtistDetailView({
+                    id: id || name || track.artist,
+                    name: name || track.artist,
+                    avatarUrl: track.artworkUrl,
+                  })
+              "
               @contextmenu="(ev) => openTrackContextMenu(ev, albumDetail!.tracks, track)"
             />
           </div>
-          <div v-else class="am-empty-box">该专辑暂无曲目</div>
+          <div v-else class="am-empty-inline">该专辑暂无曲目</div>
         </div>
 
-        <!-- TAB 1: My Library (Playlists + Cloud Disk + Bidirectional Sync) -->
-        <div v-else-if="currentTab === 'library'" key="tab-library" class="am-tab-body">
+        <!-- ================================================================
+             TAB 1: 我的曲库 (Visual Apple Music Playlist Library + Cloud Disk)
+             ================================================================ -->
+        <section v-else-if="currentTab === 'library'" key="tab:library" class="am-tab-body">
           <template v-if="state?.signedIn">
-            <!-- Quick Action Strip -->
-            <div class="am-sync-strip">
-              <div class="am-sync-btns">
-                <UiButton
-                  variant="primary"
-                  size="sm"
-                  pill
-                  :loading="busyTask"
-                  @click="
-                    runTask(async () => {
-                      const r = await syncFavoritesAction({ removeStale: false })
-                      notify('success', `已同步酷狗「我喜欢」（共 ${r.totalKgLikes} 首，新增 ${r.added} 首到本地）`)
-                    })
-                  "
+            <div class="am-library-toolbar">
+              <div class="am-filter-pills">
+                <button
+                  type="button"
+                  class="am-pill"
+                  :class="{ active: libraryFilter === 'all' }"
+                  @click="libraryFilter = 'all'"
                 >
+                  全部 ({{ state.kgPlaylists?.length || 0 }})
+                </button>
+                <button
+                  type="button"
+                  class="am-pill"
+                  :class="{ active: libraryFilter === 'owned' }"
+                  @click="libraryFilter = 'owned'"
+                >
+                  自建
+                </button>
+                <button
+                  type="button"
+                  class="am-pill"
+                  :class="{ active: libraryFilter === 'collected' }"
+                  @click="libraryFilter = 'collected'"
+                >
+                  收藏
+                </button>
+              </div>
+
+              <div class="am-library-actions">
+                <UiButton variant="primary" size="sm" pill @click="syncLikesModalOpen = true">
                   <Heart :size="13" />
-                  <span>同步我喜欢到本地</span>
+                  <span>同步我喜欢</span>
                 </UiButton>
                 <UiButton variant="secondary" size="sm" pill @click="openPushModal">
                   <Upload :size="13" />
-                  <span>推送本地歌单到酷狗</span>
+                  <span>推送本地歌单</span>
                 </UiButton>
                 <UiButton variant="secondary" size="sm" pill @click="createModalOpen = true">
                   <Plus :size="13" />
                   <span>新建歌单</span>
                 </UiButton>
+                <UiButton variant="ghost" size="sm" pill @click="openImportDialog()">
+                  <Link2 :size="13" />
+                  <span>链接导入</span>
+                </UiButton>
               </div>
-              <UiButton
-                variant="ghost"
-                size="sm"
-                pill
-                :loading="busyTask"
-                @click="runTask(() => refreshLibraryAction().then(() => {}), '已刷新个人歌单')"
-              >
-                <RefreshCw v-if="!busyTask" :size="13" />
-                <span>刷新</span>
-              </UiButton>
             </div>
 
-            <!-- Cloud Disk Entry Card -->
-            <div class="am-cloud-entry" @click="openCloudDriveView">
+            <!-- Personal Cloud Disk Entry Card -->
+            <div class="am-cloud-entry" @click="openCloudDriveView(false)">
               <div class="am-cloud-left">
                 <div class="am-cloud-icon">
                   <Cloud :size="20" />
@@ -1236,9 +1901,10 @@ onBeforeUnmount(() => {
                   <strong>个人音乐云盘</strong>
                   <span>
                     <template v-if="state.cloudSummary">
-                      共 {{ state.cloudSummary.count }} 首云盘曲目
+                      共 {{ state.cloudSummary.count }} 首私藏云盘曲目
                       <template v-if="state.cloudSummary.maxSizeBytes > 0">
-                        · {{ formatBytes(state.cloudSummary.sizeBytes) }} / {{ formatBytes(state.cloudSummary.maxSizeBytes) }}
+                        · 已用 {{ formatBytes(state.cloudSummary.sizeBytes) }} /
+                        {{ formatBytes(state.cloudSummary.maxSizeBytes) }}
                       </template>
                     </template>
                     <template v-else>点击浏览并直连播放你的酷狗音乐云盘私藏曲目</template>
@@ -1248,200 +1914,308 @@ onBeforeUnmount(() => {
               <ChevronRight :size="16" class="am-fg-muted" />
             </div>
 
-            <!-- User Playlists Grid -->
-            <section class="am-hub-sec">
-              <div class="am-sec-head-inline">
-                <h3 class="am-sec-h3">我的歌单 ({{ state.kgPlaylists?.length || 0 }})</h3>
-                <span class="am-sec-tip">悬停秒开预取 · 右键支持导入与管理</span>
-              </div>
-              <div v-if="state.kgPlaylists?.length" class="am-hub-grid">
-                <ArtworkCard
-                  v-for="pl in state.kgPlaylists"
-                  :key="pl.id"
-                  :title="pl.name"
-                  :subtitle="`${pl.trackCount} 首 · ${pl.owned ? '自建' : pl.author}`"
-                  :artwork-url="pl.artworkUrl"
-                  :favorite-card="Boolean(pl.isFavorite)"
-                  :badge="pl.isFavorite ? '我喜欢' : undefined"
-                  :separate-play-action="true"
-                  :show-menu-button="true"
-                  @prefetch="prefetchPlaylistAction({ id: pl.id, listid: pl.listid }).catch(() => {})"
-                  @open="openPlaylistDetailView(pl)"
-                  @play="runTask(() => playPlaylistAction({ id: pl.id, listid: pl.listid }).then(() => {}))"
-                  @contextmenu="(ev) => openPlaylistContextMenu(ev, pl)"
-                />
-              </div>
-              <div v-else class="am-empty-box">暂未读取到酷狗个人歌单，点击右上角刷新重试</div>
-            </section>
+            <div v-if="filteredKgPlaylists.length" class="am-cover-grid">
+              <ArtworkCard
+                v-for="pl in filteredKgPlaylists"
+                :key="pl.id"
+                :title="pl.name"
+                :subtitle="`${pl.trackCount} 首 · ${pl.owned ? '自建' : pl.author}`"
+                :artwork-url="pl.artworkUrl"
+                :favorite-card="Boolean(pl.isFavorite)"
+                :badge="pl.isFavorite ? '我喜欢' : undefined"
+                separate-play-action
+                :play-loading="playingPlaylistId === pl.id"
+                show-menu-button
+                @prefetch="prefetchPlaylistAction({ id: pl.id, listid: pl.listid }).catch(() => {})"
+                @open="openPlaylistDetailView(pl)"
+                @play="handleDirectPlayPlaylist(pl)"
+                @contextmenu="(ev) => openPlaylistContextMenu(ev, pl)"
+              />
+            </div>
+            <div v-else class="am-empty-box">
+              <Disc3 :size="28" />
+              <h3>当前筛选下暂无歌单</h3>
+              <p>你可以切换筛选标签，或点击上方「新建歌单」创建酷狗自建歌单</p>
+            </div>
           </template>
 
-          <div v-else class="am-empty-signin">
+          <div v-else class="am-empty-box">
             <Sparkles :size="28" />
-            <h3>登录酷狗音乐以同步你的个人曲库</h3>
-            <p>支持酷狗扫码、微信扫码与 Cookie 登录，解锁「我喜欢」双向同步、自建歌单与个人音乐云盘</p>
-            <UiButton variant="primary" size="md" pill :loading="reloginBusy" @click="handleOpenRelogin">
-              <span>{{ state?.authExpired ? '重新登录酷狗账号' : '立即登录酷狗账号' }}</span>
-            </UiButton>
+            <h3>
+              {{
+                state?.authExpired
+                  ? '酷狗账号登录凭据已过期'
+                  : '登录酷狗音乐，连接你的个人曲库与音乐云盘'
+              }}
+            </h3>
+            <p>
+              支持酷狗 App 扫码、微信扫码与 Cookie 凭据登录，解锁「我喜欢」双向同步、自建歌单管理、个人音乐云盘与每日概念版 VIP 签到。
+            </p>
+            <div class="am-empty-actions">
+              <UiButton variant="primary" size="md" pill :loading="reloginBusy" @click="handleOpenRelogin">
+                <span>{{ state?.authExpired ? '重新登录酷狗账号' : '立即登录酷狗账号' }}</span>
+              </UiButton>
+              <UiButton variant="secondary" size="md" pill @click="openImportDialog()">
+                <Link2 :size="14" />
+                <span>免登录导入公开歌单链接</span>
+              </UiButton>
+              <UiButton variant="secondary" size="md" pill @click="handleSelectTab('explore')">
+                <Mic2 :size="14" />
+                <span>浏览热门歌手与专辑</span>
+              </UiButton>
+            </div>
           </div>
-        </div>
+        </section>
 
-        <!-- TAB 2: Listening Report -->
-        <div v-else-if="currentTab === 'report'" key="tab-report" class="am-tab-body">
+        <!-- ================================================================
+             TAB 2: 听歌报告 (Apple Music Replay × Shadcn Footprint)
+             ================================================================ -->
+        <section v-else-if="currentTab === 'report'" key="tab:report" class="am-tab-body">
           <template v-if="state?.signedIn">
             <div class="am-scrobble-strip">
-              <div>
-                <strong>
-                  听歌历史与等级时长实时回传：{{ state.scrobbleStatus?.enabled ? '已开启' : '已关闭' }}
-                </strong>
-                <span>
-                  本次会话已回传 {{ state.scrobbleStatus?.sessionReportedCount || 0 }} 首（{{
-                    Math.round((state.scrobbleStatus?.sessionReportedSeconds || 0) / 60)
-                  }}
-                  分钟）
-                  <template v-if="state.scrobbleStatus?.lastTrackTitle">
-                    · 最近：{{ state.scrobbleStatus.lastTrackTitle }}
-                  </template>
-                </span>
+              <div class="am-scrobble-left">
+                <span
+                  class="am-scrobble-dot"
+                  :class="{ active: state.scrobbleStatus?.enabled }"
+                />
+                <div class="am-scrobble-copy">
+                  <div class="am-scrobble-title">
+                    听歌历史与等级时长实时回传：{{
+                      state.scrobbleStatus?.enabled ? '已开启' : '已关闭'
+                    }}
+                  </div>
+                  <div class="am-scrobble-sub">
+                    本次会话已回传 {{ state.scrobbleStatus?.sessionReportedCount || 0 }} 首（{{
+                      Math.round((state.scrobbleStatus?.sessionReportedSeconds || 0) / 60)
+                    }}
+                    分钟）
+                    <template v-if="state.scrobbleStatus?.lastTrackTitle">
+                      · 最近回传：《{{ state.scrobbleStatus.lastTrackTitle }}》
+                    </template>
+                  </div>
+                </div>
               </div>
               <UiButton
-                variant="ghost"
+                variant="secondary"
                 size="sm"
                 pill
                 :loading="busyTask"
-                @click="runTask(() => refreshReportAction().then(() => {}), '已刷新听歌报告')"
+                @click="runTask(() => refreshReportAction(), '已刷新听歌报告')"
               >
                 <RefreshCw v-if="!busyTask" :size="13" />
                 <span>刷新报告</span>
               </UiButton>
             </div>
 
-            <!-- Responsive 3-Column Bento Stats (Zero Horizontal Overflow!) -->
-            <div class="am-replay-hero-grid">
-              <div class="am-replay-stat-card">
-                <span class="am-stat-label">酷狗听歌等级</span>
-                <strong class="am-stat-value">Lv.{{ state.listeningReport?.level ?? 1 }}</strong>
-                <div class="am-stat-progress">
-                  <div
-                    class="am-stat-progress-bar"
-                    :style="{ width: `${state.listeningReport?.progress ?? 20}%` }"
-                  />
-                </div>
-                <span class="am-stat-foot">距离下一等级进度 {{ state.listeningReport?.progress ?? 0 }}%</span>
-              </div>
-
-              <div class="am-replay-stat-card">
-                <span class="am-stat-label">云端累计听歌时长</span>
-                <strong class="am-stat-value">
-                  {{
-                    (state.listeningReport?.totalMinutes || 0) >= 60
-                      ? `${((state.listeningReport?.totalMinutes || 0) / 60).toFixed(1)} 小时`
-                      : `${state.listeningReport?.totalMinutes || 0} 分钟`
-                  }}
-                </strong>
-                <span class="am-stat-foot">
-                  今日在本机已聆听 {{ state.listeningReport?.todayMinutes || 0 }} 分钟
-                </span>
-              </div>
-
-              <div class="am-replay-stat-card">
-                <span class="am-stat-label">偏爱歌手画像</span>
-                <strong class="am-stat-value truncate">
-                  {{ state.listeningReport?.topArtistName || '探索中' }}
-                </strong>
-                <span class="am-stat-foot">
-                  累计收录常听曲目 {{ state.listeningReport?.listenSongs || 0 }} 首
-                </span>
-              </div>
-            </div>
-
-            <!-- Adaptive Grid Bar Chart -->
-            <div v-if="state.listeningReport?.bars?.length" class="am-replay-chart-card">
-              <div class="am-chart-title">常听歌手与活跃分布</div>
-              <div class="am-replay-bars">
-                <div
-                  v-for="bar in state.listeningReport.bars"
-                  :key="bar.label"
-                  class="am-replay-bar-col"
-                >
-                  <div class="am-replay-bar-track">
+            <TrackListSkeleton
+              v-if="(reportLoading || busyTask) && !state.listeningReport?.loaded"
+              :rows="6"
+            />
+            <template v-else>
+              <!-- Responsive 3-Column Bento Stats (Zero Horizontal Overflow!) -->
+              <div class="am-replay-hero-grid">
+                <div class="am-replay-stat-card">
+                  <span class="am-stat-label">酷狗听歌等级</span>
+                  <strong class="am-stat-value">Lv.{{ state.listeningReport?.level ?? 1 }}</strong>
+                  <div class="am-stat-progress">
                     <div
-                      class="am-replay-bar-fill"
-                      :style="{ height: `${Math.max(12, Math.round((bar.value / maxBarValue) * 100))}%` }"
+                      class="am-stat-progress-bar"
+                      :style="{ width: `${state.listeningReport?.progress ?? 20}%` }"
                     />
                   </div>
-                  <span class="am-replay-bar-val">{{ bar.value }}</span>
-                  <span class="am-replay-bar-lbl">{{ bar.label }}</span>
+                  <span class="am-stat-foot">
+                    距离下一等级进度 {{ state.listeningReport?.progress ?? 0 }}%
+                  </span>
+                </div>
+
+                <div class="am-replay-stat-card">
+                  <span class="am-stat-label">云端累计听歌时长</span>
+                  <strong class="am-stat-value">
+                    {{
+                      (state.listeningReport?.totalMinutes || 0) >= 60
+                        ? `${((state.listeningReport?.totalMinutes || 0) / 60).toFixed(1)} 小时`
+                        : `${state.listeningReport?.totalMinutes || 0} 分钟`
+                    }}
+                  </strong>
+                  <span class="am-stat-foot">
+                    今日在本机已聆听 {{ state.listeningReport?.todayMinutes || 0 }} 分钟
+                  </span>
+                </div>
+
+                <div class="am-replay-stat-card">
+                  <span class="am-stat-label">偏爱歌手画像</span>
+                  <strong class="am-stat-value truncate">
+                    {{ state.listeningReport?.topArtistName || '探索中' }}
+                  </strong>
+                  <span class="am-stat-foot">
+                    累计收录常听曲目 {{ state.listeningReport?.listenSongs || 0 }} 首
+                  </span>
                 </div>
               </div>
-            </div>
 
-            <!-- Recent vs Rank Tracks -->
-            <section class="am-hub-sec">
-              <div class="am-sec-head-inline">
-                <UiTabs
-                  :model-value="reportListMode"
-                  :options="[
-                    { value: 'recent', label: '最近播放', badge: state.listeningReport?.recentTracks?.length },
-                    { value: 'rank', label: '常听排行', badge: state.listeningReport?.rankTracks?.length },
-                  ]"
-                  @update:model-value="(v) => (reportListMode = v as any)"
-                />
-                <UiButton
-                  v-if="activeReportTracks.length"
-                  variant="secondary"
-                  size="sm"
-                  pill
-                  @click="handlePlayTrackList(activeReportTracks)"
-                >
-                  <Play :size="13" />
-                  <span>播放全部</span>
-                </UiButton>
+              <!-- Adaptive Grid Bar Chart -->
+              <div v-if="state.listeningReport?.bars?.length" class="am-replay-chart-card">
+                <div class="am-chart-title">常听歌手与活跃分布</div>
+                <div class="am-replay-bars">
+                  <div
+                    v-for="bar in state.listeningReport.bars"
+                    :key="bar.label"
+                    class="am-replay-bar-col"
+                  >
+                    <div class="am-replay-bar-track">
+                      <div
+                        class="am-replay-bar-fill"
+                        :style="{
+                          height: `${Math.max(12, Math.round((bar.value / maxBarValue) * 100))}%`,
+                        }"
+                      />
+                    </div>
+                    <span class="am-replay-bar-val">{{ bar.value }}</span>
+                    <span class="am-replay-bar-lbl">{{ bar.label }}</span>
+                  </div>
+                </div>
               </div>
 
-              <div v-if="activeReportTracks.length" class="am-album-tracklist">
-                <TrackRow
-                  v-for="(track, idx) in activeReportTracks"
-                  :key="`${reportListMode}-${track.id}`"
-                  :track="track"
-                  :index="idx"
-                  @play="handlePlayTrackList(activeReportTracks, track)"
-                  @open-artist="(id, name) => { currentTab = 'explore'; openArtistDetailView({ id, name: name || track.artist, avatarUrl: track.artworkUrl }) }"
-                  @open-album="(id, title, cover, artist) => { currentTab = 'explore'; openAlbumDetailView({ id, title: title || track.albumTitle, artistName: artist || track.artist, artworkUrl: cover || track.artworkUrl }) }"
-                  @contextmenu="(ev) => openTrackContextMenu(ev, activeReportTracks, track)"
-                />
+              <!-- Recent vs Rank Tracks -->
+              <div class="am-section">
+                <div class="am-section-head">
+                  <UiTabs
+                    :model-value="reportListMode"
+                    :options="[
+                      {
+                        value: 'recent',
+                        label: '最近播放',
+                        badge: state.listeningReport?.recentTracks?.length || undefined,
+                      },
+                      {
+                        value: 'rank',
+                        label: '常听排行',
+                        badge: state.listeningReport?.rankTracks?.length || undefined,
+                      },
+                    ]"
+                    size="sm"
+                    @update:model-value="(v) => (reportListMode = v as any)"
+                  />
+                  <UiButton
+                    v-if="activeReportTracks.length"
+                    variant="secondary"
+                    size="sm"
+                    pill
+                    @click="handlePlayTrackList(activeReportTracks)"
+                  >
+                    <Play :size="12.5" fill="currentColor" />
+                    <span>播放全部</span>
+                  </UiButton>
+                </div>
+
+                <div v-if="activeReportTracks.length" class="am-album-tracklist">
+                  <TrackRow
+                    v-for="(track, idx) in activeReportTracks"
+                    :key="`${reportListMode}-${track.id}`"
+                    :track="track"
+                    :index="idx"
+                    @play="handlePlayTrackList(activeReportTracks, track)"
+                    @open-artist="
+                      (id, name) =>
+                        openArtistDetailView(
+                          {
+                            id: id || name || track.artist,
+                            name: name || track.artist,
+                            avatarUrl: track.artworkUrl,
+                          },
+                          { fromTab: 'report' },
+                        )
+                    "
+                    @open-album="
+                      (id, title, cover, artist) =>
+                        openAlbumDetailView(
+                          {
+                            id,
+                            title: title || track.albumTitle,
+                            artistName: artist || track.artist,
+                            artworkUrl: cover || track.artworkUrl,
+                          },
+                          { fromTab: 'report' },
+                        )
+                    "
+                    @contextmenu="(ev) => openTrackContextMenu(ev, activeReportTracks, track, 'report')"
+                  />
+                </div>
+                <div v-else class="am-empty-inline">
+                  {{
+                    reportLoading
+                      ? '正在从酷狗音乐同步听歌等级与云端播放足迹…'
+                      : '暂无云端听歌记录，播放任意酷狗曲目后将自动同步并在此展示'
+                  }}
+                </div>
               </div>
-              <div v-else class="am-empty-box">暂无听歌记录，去播放几首喜欢的酷狗音乐吧</div>
-            </section>
+            </template>
           </template>
 
-          <div v-else class="am-empty-signin">
+          <div v-else class="am-empty-box">
             <Sparkles :size="28" />
             <h3>登录查看你的酷狗听歌等级与时长报告</h3>
-            <p>自动同步播放记录至酷狗云端并实时累计听歌等级时长</p>
+            <p>播放酷狗歌曲自动同步云端播放足迹并实时累积官方听歌等级时长</p>
             <UiButton variant="primary" size="md" pill :loading="reloginBusy" @click="handleOpenRelogin">
-              <span>{{ state?.authExpired ? '重新登录' : '立即登录' }}</span>
+              <span>{{ state?.authExpired ? '重新登录酷狗账号' : '立即登录酷狗账号' }}</span>
             </UiButton>
           </div>
-        </div>
+        </section>
 
-        <!-- TAB 3: Explore Artists & Albums -->
-        <div v-else-if="currentTab === 'explore'" key="tab-explore" class="am-tab-body">
-          <!-- Current Playing Quick Jump -->
-          <div v-if="state?.currentPlaying" class="am-now-strip">
-            <div class="am-now-left">
+        <!-- ================================================================
+             TAB 3: 歌手与专辑 (Spotlight Capsule + Circular Artist Gallery)
+             ================================================================ -->
+        <section v-else-if="currentTab === 'explore'" key="tab:explore" class="am-tab-body">
+          <div class="am-spotlight-header">
+            <form class="am-spotlight-capsule" @submit.prevent="handleSearchExplore">
+              <Search :size="15" class="am-spotlight-icon" />
+              <input
+                v-model="searchKeyword"
+                type="text"
+                class="am-spotlight-input"
+                placeholder="搜索酷狗歌手或专辑名称…"
+              />
+              <button
+                v-if="searchKeyword"
+                type="button"
+                class="am-spotlight-clear"
+                aria-label="清空搜索"
+                @click="clearExploreSearch"
+              >
+                <X :size="13" />
+              </button>
+              <button
+                type="submit"
+                class="am-spotlight-submit"
+                :disabled="busyTask || !searchKeyword.trim()"
+              >
+                搜索
+              </button>
+            </form>
+          </div>
+
+          <!-- Current Playing Context Card -->
+          <div v-if="state?.currentPlaying" class="am-nowplaying-card">
+            <div class="am-nowplaying-left">
               <img
                 v-if="state.currentPlaying.artworkUrl"
                 :src="state.currentPlaying.artworkUrl"
                 alt=""
-                class="am-now-cover"
+                class="am-nowplaying-art"
               />
-              <div class="am-now-copy">
-                <span class="am-detail-kicker">正在播放</span>
-                <strong>{{ state.currentPlaying.title }}</strong>
-                <span>{{ state.currentPlaying.artistName }}</span>
+              <div v-else class="am-nowplaying-art fallback">
+                <Disc3 :size="22" />
+              </div>
+              <div class="am-nowplaying-meta">
+                <div class="am-nowplaying-eyebrow">
+                  <span class="am-eq"><span /><span /><span /><span /></span>
+                  <span>正在播放</span>
+                </div>
+                <div class="am-nowplaying-title">{{ state.currentPlaying.title }}</div>
+                <div class="am-nowplaying-sub">{{ state.currentPlaying.artistName }}</div>
               </div>
             </div>
-            <div class="am-now-btns">
+            <div class="am-nowplaying-actions">
               <UiButton
                 variant="secondary"
                 size="sm"
@@ -1454,12 +2228,12 @@ onBeforeUnmount(() => {
                   })
                 "
               >
-                <UserRound :size="13" />
                 <span>歌手主页</span>
+                <ChevronRight :size="13.5" />
               </UiButton>
               <UiButton
                 v-if="state.currentPlaying.albumId"
-                variant="ghost"
+                variant="outline"
                 size="sm"
                 pill
                 @click="
@@ -1471,45 +2245,45 @@ onBeforeUnmount(() => {
                   })
                 "
               >
-                <Disc3 :size="13" />
                 <span>所属专辑</span>
+                <ChevronRight :size="13.5" />
               </UiButton>
             </div>
           </div>
 
-          <!-- Search Box -->
-          <form class="am-search-bar" @submit.prevent="handleSearchExplore">
-            <Search :size="15" class="am-fg-muted" />
-            <input
-              v-model="searchKeyword"
-              type="text"
-              class="am-search-input"
-              placeholder="搜索酷狗歌手或专辑名称…"
-            />
-            <UiButton type="submit" variant="primary" size="sm" pill :loading="busyTask">
-              搜索
-            </UiButton>
-          </form>
-
           <!-- Search Results -->
-          <template v-if="state?.searchResults">
-            <section v-if="state.searchResults.artists.length" class="am-hub-sec">
-              <h3 class="am-sec-h3">歌手结果</h3>
-              <div class="am-hub-grid">
-                <ArtworkCard
+          <template v-if="state?.searchResults?.keyword">
+            <div v-if="state.searchResults.artists.length" class="am-section">
+              <div class="am-section-head">
+                <h3 class="am-section-title">歌手结果 · “{{ state.searchResults.keyword }}”</h3>
+              </div>
+              <div class="am-artist-grid">
+                <button
                   v-for="ar in state.searchResults.artists"
                   :key="ar.id"
-                  :title="ar.name"
-                  :subtitle="ar.albumCount ? `${ar.albumCount} 张专辑` : '酷狗歌手'"
-                  :artwork-url="ar.avatarUrl"
-                  @open="openArtistDetailView({ id: ar.id, name: ar.name, avatarUrl: ar.avatarUrl })"
-                />
+                  type="button"
+                  class="am-artist-circle-card"
+                  @click="
+                    openArtistDetailView({ id: ar.id, name: ar.name, avatarUrl: ar.avatarUrl })
+                  "
+                >
+                  <img v-if="ar.avatarUrl" :src="ar.avatarUrl" :alt="ar.name" loading="lazy" />
+                  <div v-else class="am-artist-circle-fallback">
+                    <UserRound :size="30" />
+                  </div>
+                  <span class="am-artist-cname">{{ ar.name }}</span>
+                  <span class="am-artist-csub">
+                    {{ ar.albumCount ? `${ar.albumCount} 张专辑` : '酷狗歌手' }}
+                  </span>
+                </button>
               </div>
-            </section>
+            </div>
 
-            <section v-if="state.searchResults.albums.length" class="am-hub-sec">
-              <h3 class="am-sec-h3">专辑结果</h3>
-              <div class="am-hub-grid">
+            <div v-if="state.searchResults.albums.length" class="am-section">
+              <div class="am-section-head">
+                <h3 class="am-section-title">专辑结果</h3>
+              </div>
+              <div class="am-cover-grid">
                 <ArtworkCard
                   v-for="al in state.searchResults.albums"
                   :key="al.id"
@@ -1526,34 +2300,48 @@ onBeforeUnmount(() => {
                   "
                 />
               </div>
-            </section>
+            </div>
           </template>
 
-          <!-- Curated Popular Artists -->
-          <section class="am-hub-sec">
-            <h3 class="am-sec-h3">华语热门歌手直达</h3>
-            <div class="am-curated-chips">
+          <!-- Curated Popular Artists Circular Portrait Gallery -->
+          <div class="am-section" :style="{ marginTop: state?.currentPlaying ? '26px' : '18px' }">
+            <div class="am-section-head">
+              <h3 class="am-section-title">热门歌手</h3>
+              <span class="am-section-sub">点击任一歌手浏览热门代表单曲与完整专辑</span>
+            </div>
+            <div class="am-artist-grid">
               <button
                 v-for="ar in CURATED_ARTISTS"
                 :key="ar.id"
                 type="button"
-                class="am-artist-pill"
-                @click="openArtistDetailView({ id: ar.id, name: ar.name })"
+                class="am-artist-circle-card"
+                @click="
+                  openArtistDetailView({
+                    id: ar.id,
+                    name: ar.name,
+                    avatarUrl: ar.avatarUrl,
+                  })
+                "
               >
-                <strong>{{ ar.name }}</strong>
-                <span>{{ ar.tag }}</span>
+                <img :src="ar.avatarUrl" :alt="ar.name" loading="lazy" />
+                <span class="am-artist-cname">{{ ar.name }}</span>
+                <span class="am-artist-csub">{{ ar.tag }}</span>
               </button>
             </div>
-          </section>
-        </div>
+          </div>
+        </section>
 
-        <!-- TAB 4: Settings -->
-        <div v-else key="tab-settings" class="am-tab-body">
-          <div class="am-settings-card-inline">
-            <div class="am-set-row">
+        <!-- ================================================================
+             TAB 4: 偏好设置 (Clean macOS / Shadcn Grouped Card + Disclaimer)
+             ================================================================ -->
+        <section v-else key="tab:settings" class="am-tab-body">
+          <div class="am-settings-panel">
+            <div class="am-setting-row">
               <div>
-                <strong>红心实时同步</strong>
-                <p>点亮或取消红心时自动同步到酷狗音乐「我喜欢」</p>
+                <div class="am-setting-title">红心实时同步</div>
+                <div class="am-setting-desc">
+                  在播放器或列表中点亮红心时，自动同步到已登录的酷狗音乐「我喜欢」
+                </div>
               </div>
               <UiSwitch
                 :model-value="state?.settings?.syncLikeOnHeart ?? true"
@@ -1561,10 +2349,12 @@ onBeforeUnmount(() => {
               />
             </div>
 
-            <div class="am-set-row">
+            <div class="am-setting-row">
               <div>
-                <strong>听歌记录与等级时长实时回传</strong>
-                <p>播放酷狗歌曲自动回传云端播放历史并累积官方听歌等级时长</p>
+                <div class="am-setting-title">听歌记录与等级时长实时回传</div>
+                <div class="am-setting-desc">
+                  播放酷狗歌曲自动上报云端播放历史并累积官方听歌等级时长
+                </div>
               </div>
               <UiSwitch
                 :model-value="state?.settings?.syncListeningHistory ?? true"
@@ -1572,10 +2362,12 @@ onBeforeUnmount(() => {
               />
             </div>
 
-            <div class="am-set-row">
+            <div class="am-setting-row">
               <div>
-                <strong>个人音乐云盘优先播放</strong>
-                <p>云盘曲目或标准音源受限时自动尝试个人云盘直链播放</p>
+                <div class="am-setting-title">个人音乐云盘优先播放</div>
+                <div class="am-setting-desc">
+                  已上传至个人云盘的曲目或标准版权受限时，自动尝试个人音乐云盘直链播放
+                </div>
               </div>
               <UiSwitch
                 :model-value="state?.settings?.preferCloudDrive ?? true"
@@ -1583,10 +2375,10 @@ onBeforeUnmount(() => {
               />
             </div>
 
-            <div class="am-set-row">
+            <div class="am-setting-row">
               <div>
-                <strong>KRC 逐字歌词时间轴</strong>
-                <p>启用 KRC 逐字高亮与卡拉 OK 进度同步</p>
+                <div class="am-setting-title">KRC 逐字卡拉 OK 歌词</div>
+                <div class="am-setting-desc">启用 KRC 逐字时间轴解码，驱动全屏歌词逐字高亮跳动</div>
               </div>
               <UiSwitch
                 :model-value="state?.settings?.enableKrcWordTiming ?? true"
@@ -1594,10 +2386,10 @@ onBeforeUnmount(() => {
               />
             </div>
 
-            <div class="am-set-row">
+            <div class="am-setting-row">
               <div>
-                <strong>外语译文与罗马音</strong>
-                <p>自动解析 KRC 内嵌翻译与逐字罗马音注音</p>
+                <div class="am-setting-title">外语译文与逐字罗马音</div>
+                <div class="am-setting-desc">自动解析 KRC 内嵌多语言译文及逐字罗马音注音</div>
               </div>
               <UiSwitch
                 :model-value="state?.settings?.enableTranslation ?? true"
@@ -1605,10 +2397,12 @@ onBeforeUnmount(() => {
               />
             </div>
 
-            <div class="am-set-row last">
+            <div class="am-setting-row last">
               <div>
-                <strong>无权限时允许播放试听片段</strong>
-                <p>默认关闭以便触发宿主自动换源</p>
+                <div class="am-setting-title">无会员权限时允许播放试听片段</div>
+                <div class="am-setting-desc">
+                  默认关闭以便自动触发宿主跨源换源；开启后在无权限时回退播放官方试听片段
+                </div>
               </div>
               <UiSwitch
                 :model-value="state?.settings?.allowTrialFallback ?? false"
@@ -1616,174 +2410,348 @@ onBeforeUnmount(() => {
               />
             </div>
           </div>
-        </div>
+
+          <div class="am-hub-disclaimer">
+            <div class="am-hub-disclaimer-title">免责声明</div>
+            <p class="am-hub-disclaimer-intro">
+              本插件仅用于访问、处理与播放你本人合法获取或拥有合法授权的音频与个人曲库（如本人账号购买、订阅或合法上传至个人云盘的音乐），目的是让这些内容能在你自己的设备上正常聆听与管理。
+            </p>
+            <ul class="am-hub-disclaimer-list">
+              <li>请勿用于绕过付费、批量抓取、传播他人作品或任何侵犯版权的用途。</li>
+              <li>实时解码或处理的音频与歌词内容仍受原始版权及平台协议约束，不因传输或格式处理而改变。</li>
+              <li>使用者需自行承担合规使用责任；项目作者不对任何违规或滥用行为负责。</li>
+            </ul>
+          </div>
+        </section>
       </Transition>
     </div>
 
-    <!-- Create Playlist Modal -->
-    <UiModal :open="createModalOpen" title="新建酷狗自建歌单" @close="createModalOpen = false">
-      <div class="am-modal-form">
+    <!-- Modal 1: Sync KuGou Favorites -> Local "我的喜欢" -->
+    <UiModal
+      :open="syncLikesModalOpen"
+      title="同步酷狗音乐「我喜欢」"
+      description="将你酷狗音乐账号中的红心收藏曲目同步至澜音本地「我的喜欢」歌单。"
+      max-width="430px"
+      @close="syncLikesModalOpen = false"
+    >
+      <label class="am-modal-option-row">
+        <div>
+          <div class="am-setting-title">清理本地已取消收藏的酷狗曲目</div>
+          <div class="am-setting-desc">仅影响酷狗音源曲目，不会删除其他音源的本地喜欢歌曲</div>
+        </div>
+        <UiSwitch :model-value="syncRemoveStale" @change="(v) => (syncRemoveStale = v)" />
+      </label>
+      <template #footer>
+        <UiButton variant="ghost" size="md" @click="syncLikesModalOpen = false">取消</UiButton>
+        <UiButton variant="primary" size="md" :loading="busyTask" @click="handleConfirmSyncLikes">
+          开始同步
+        </UiButton>
+      </template>
+    </UiModal>
+
+    <!-- Modal 2: Two-Column Push Studio (Local Playlist -> KuGou Playlist) -->
+    <UiModal
+      :open="pushModalOpen"
+      title="推送本地歌单到酷狗音乐"
+      description="自动匹配酷狗曲库并将澜音本地歌单同步写入所选酷狗自建歌单。"
+      max-width="560px"
+      @close="pushModalOpen = false"
+    >
+      <div class="am-push-studio">
+        <div class="am-push-col">
+          <div class="am-push-col-title">1. 选择澜音本地歌单</div>
+          <div class="am-pick-list">
+            <button
+              v-for="lp in state?.localPlaylists || []"
+              :key="lp.id"
+              type="button"
+              class="am-pick-item"
+              :class="{ selected: selectedLocalPlaylistId === lp.id }"
+              @click="selectedLocalPlaylistId = lp.id"
+            >
+              <div class="am-pick-main">
+                <span class="am-pick-name">{{ lp.name }}</span>
+                <span class="am-pick-sub">{{ lp.trackCount }} 首曲目</span>
+              </div>
+              <Check v-if="selectedLocalPlaylistId === lp.id" :size="15" class="am-pick-check" />
+            </button>
+            <div v-if="!(state?.localPlaylists || []).length" class="am-pick-empty">
+              未读取到本地歌单
+            </div>
+          </div>
+        </div>
+
+        <div class="am-push-arrow">
+          <ArrowRight :size="18" />
+        </div>
+
+        <div class="am-push-col">
+          <div class="am-push-col-title">2. 选择目标酷狗歌单</div>
+          <div class="am-pick-list">
+            <button
+              v-for="kp in ownedKgPlaylists"
+              :key="kp.id"
+              type="button"
+              class="am-pick-item"
+              :class="{ selected: selectedTargetKgListId === kp.listid }"
+              @click="selectedTargetKgListId = kp.listid || 0"
+            >
+              <div class="am-pick-main">
+                <span class="am-pick-name">{{ kp.name }}</span>
+                <span class="am-pick-sub">{{ kp.trackCount }} 首曲目</span>
+              </div>
+              <Check
+                v-if="selectedTargetKgListId === kp.listid"
+                :size="15"
+                class="am-pick-check"
+              />
+            </button>
+            <div v-if="!ownedKgPlaylists.length" class="am-pick-empty">暂无酷狗自建歌单</div>
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <UiButton variant="ghost" size="md" @click="pushModalOpen = false">取消</UiButton>
+        <UiButton
+          variant="primary"
+          size="md"
+          :loading="busyTask"
+          :disabled="!selectedLocalPlaylistId || !selectedTargetKgListId"
+          @click="handlePushLocalSubmit"
+        >
+          开始推送
+        </UiButton>
+      </template>
+    </UiModal>
+
+    <!-- Modal 3: Create New KuGou Playlist -->
+    <UiModal
+      :open="createModalOpen"
+      title="新建酷狗音乐歌单"
+      description="在当前登录的酷狗音乐账号下创建一个新的自建歌单。"
+      max-width="400px"
+      @close="createModalOpen = false"
+    >
+      <form @submit.prevent="handleCreatePlaylistSubmit">
         <input
           v-model="newPlaylistName"
           type="text"
           class="am-input"
           placeholder="输入新歌单名称…"
-          @keyup.enter="handleCreatePlaylistSubmit"
+          autofocus
         />
-        <div class="am-modal-foot">
-          <UiButton variant="ghost" size="sm" @click="createModalOpen = false">取消</UiButton>
-          <UiButton
-            variant="primary"
-            size="sm"
-            :loading="busyTask"
-            @click="handleCreatePlaylistSubmit"
-          >
-            立即创建
-          </UiButton>
-        </div>
-      </div>
+      </form>
+      <template #footer>
+        <UiButton variant="ghost" size="md" @click="createModalOpen = false">取消</UiButton>
+        <UiButton
+          variant="primary"
+          size="md"
+          :loading="busyTask"
+          :disabled="!newPlaylistName.trim()"
+          @click="handleCreatePlaylistSubmit"
+        >
+          创建
+        </UiButton>
+      </template>
     </UiModal>
 
-    <!-- Push Local Playlist Modal -->
-    <UiModal :open="pushModalOpen" title="推送本地歌单到酷狗" @close="pushModalOpen = false">
-      <div class="am-modal-form">
-        <label class="am-field-label">选择澜音本地歌单</label>
-        <select v-model="selectedLocalPlaylistId" class="am-select">
-          <option v-for="lp in state?.localPlaylists || []" :key="lp.id" :value="lp.id">
-            {{ lp.name }}（{{ lp.trackCount }} 首）
-          </option>
-        </select>
-
-        <label class="am-field-label">选择目标酷狗自建歌单</label>
-        <select v-model.number="selectedTargetKgListId" class="am-select">
-          <option v-for="kp in ownedKgPlaylists" :key="kp.id" :value="kp.listid">
-            {{ kp.name }}（{{ kp.trackCount }} 首）
-          </option>
-        </select>
-
-        <div class="am-modal-foot">
-          <UiButton variant="ghost" size="sm" @click="pushModalOpen = false">取消</UiButton>
-          <UiButton variant="primary" size="sm" :loading="busyTask" @click="handlePushLocalSubmit">
-            开始同步推送
-          </UiButton>
-        </div>
-      </div>
+    <!-- Modal 4: Confirm Delete Owned KuGou Playlist -->
+    <UiModal
+      :open="!!pendingDeletePlaylist"
+      title="删除自建歌单"
+      :description="`确定要在酷狗音乐中永久删除自建歌单「${pendingDeletePlaylist?.name || ''}」吗？此操作不可撤销。`"
+      max-width="400px"
+      @close="pendingDeletePlaylist = null"
+    >
+      <template #footer>
+        <UiButton variant="ghost" size="md" @click="pendingDeletePlaylist = null">取消</UiButton>
+        <UiButton
+          variant="destructive"
+          size="md"
+          :loading="busyTask"
+          @click="handleConfirmDeletePlaylist"
+        >
+          确认删除
+        </UiButton>
+      </template>
     </UiModal>
 
     <UiContextMenu
-      :open="ctxMenuOpen"
-      :x="ctxMenuX"
-      :y="ctxMenuY"
-      :header="ctxMenuHeader"
-      :items="ctxMenuItems"
-      @close="ctxMenuOpen = false"
+      :open="ctxMenu.open"
+      :x="ctxMenu.x"
+      :y="ctxMenu.y"
+      :header="ctxMenu.header"
+      :items="ctxMenu.items"
+      @close="closeCtxMenu"
       @select="handleCtxMenuSelect"
     />
   </div>
 </template>
 
 <style scoped>
+/* Sticky Frosted Top Bar */
 .am-hub-sticky {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  margin-bottom: 16px;
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  width: 100%;
+  max-width: 100%;
   min-width: 0;
+  overflow-x: clip;
+  background: var(--am-header-glass);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border-bottom: 1px solid var(--am-hairline);
 }
 
-.am-account-bar {
+.am-hub-sticky-inner {
+  width: 100%;
+  padding: 13px 2rem;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 16px;
   flex-wrap: wrap;
-  padding: 14px 16px;
-  border-radius: 16px;
-  border: 1px solid var(--am-border);
-  background: var(--am-surface-solid);
-  min-width: 0;
 }
 
-.am-account-left {
+@media (max-width: 780px) {
+  .am-hub-sticky-inner {
+    padding: 12px 18px;
+  }
+}
+
+.am-profile-chip {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 11px;
   min-width: 0;
-  flex: 1;
 }
 
-.am-avatar {
-  width: 46px;
-  height: 46px;
-  border-radius: 999px;
+.am-profile-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
   object-fit: cover;
   flex-shrink: 0;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
 }
 
-.am-avatar-fallback {
+.am-profile-avatar.fallback {
+  background: var(--am-accent-soft);
+  color: var(--am-accent);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-weight: 700;
-  font-size: 14px;
-  background: var(--am-accent-soft);
-  color: var(--am-accent);
 }
 
-.am-account-meta {
+.am-profile-meta {
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  min-width: 0;
 }
 
-.am-account-name-row {
+.am-profile-name-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   flex-wrap: wrap;
 }
 
-.am-account-name-row strong {
-  font-size: 15px;
+.am-profile-name {
+  font-size: 14.5px;
+  font-weight: 670;
+  letter-spacing: -0.01em;
   color: var(--am-fg);
 }
 
-.am-account-sub {
-  font-size: 12px;
+.am-profile-sub {
+  font-size: 11.5px;
   color: var(--am-fg-secondary);
+  margin-top: 1px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.am-account-actions {
+.am-hub-nav-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
-.am-hub-nav-row {
-  display: flex;
+.am-live-radio-pill {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--am-danger-soft);
+  background: var(--am-danger-soft);
+  color: var(--am-danger);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 6px;
+  cursor: pointer;
+  transition: transform 140ms var(--am-spring);
+}
+
+.am-live-radio-pill:hover {
+  transform: scale(1.02);
 }
 
 .am-tab-body {
-  min-width: 0;
+  padding-top: 18px;
+  width: 100%;
   max-width: 100%;
+  min-width: 0;
+  overflow-x: clip;
 }
 
-.am-sync-strip {
+/* Tab 1: My Library Toolbar & Cloud Entry */
+.am-library-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 14px;
+  margin-bottom: 16px;
   flex-wrap: wrap;
-  margin-bottom: 14px;
 }
 
-.am-sync-btns {
+.am-filter-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.am-pill {
+  height: 30px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--am-fg-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 560;
+  cursor: pointer;
+  transition:
+    background-color 160ms var(--am-spring),
+    color 160ms ease;
+}
+
+.am-pill:hover {
+  background: var(--am-surface-hover);
+  color: var(--am-fg);
+}
+
+.am-pill.active {
+  background: var(--am-muted-surface);
+  color: var(--am-fg);
+  font-weight: 630;
+}
+
+.am-library-actions {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1796,12 +2764,15 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 12px;
   padding: 13px 16px;
-  margin-bottom: 18px;
+  margin-bottom: 20px;
   border-radius: 14px;
   border: 1px solid var(--am-border);
   background: var(--am-surface-solid);
   cursor: pointer;
-  transition: border-color 0.18s ease, transform 0.18s ease;
+  min-width: 0;
+  transition:
+    border-color 180ms var(--am-spring),
+    transform 180ms var(--am-spring);
 }
 
 .am-cloud-entry:hover {
@@ -1845,122 +2816,433 @@ onBeforeUnmount(() => {
   color: var(--am-fg-secondary);
 }
 
-.am-hub-sec {
-  margin-bottom: 22px;
-  min-width: 0;
-}
-
-.am-sec-head-inline {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
-}
-
-.am-sec-h3 {
-  margin: 0 0 10px;
-  font-size: 15.5px;
-  font-weight: 660;
-  color: var(--am-fg);
-}
-
-.am-sec-head-inline .am-sec-h3 {
-  margin-bottom: 0;
-}
-
-.am-sec-tip {
-  font-size: 11.5px;
+.am-fg-muted {
   color: var(--am-fg-muted);
-}
-
-.am-hub-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-  gap: 14px;
-}
-
-.am-subpage-bar {
-  margin-bottom: 12px;
-}
-
-.am-detail-hero {
-  display: flex;
-  align-items: flex-start;
-  gap: 18px;
-  margin-bottom: 18px;
-  min-width: 0;
-}
-
-.am-detail-cover {
-  width: 118px;
-  height: 118px;
-  border-radius: 16px;
-  object-fit: cover;
-  box-shadow: var(--am-cover-shadow);
   flex-shrink: 0;
 }
 
-.am-detail-cover.round {
-  border-radius: 999px;
-}
-
-.am-detail-cover-placeholder {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--am-muted-surface);
-  color: var(--am-accent);
-}
-
-.am-detail-copy {
+/* Empty States */
+.am-empty-box {
+  margin-top: 24px;
+  padding: 48px 24px;
+  border-radius: 18px;
+  border: 1px dashed var(--am-border-strong);
+  background: var(--am-surface);
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  min-width: 0;
-  flex: 1;
-}
-
-.am-detail-kicker {
-  font-size: 11px;
-  font-weight: 650;
-  letter-spacing: 0.05em;
-  color: var(--am-accent);
-}
-
-.am-detail-title {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 700;
-  color: var(--am-fg);
-}
-
-.am-detail-sub {
-  margin: 0;
-  font-size: 12.5px;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
   color: var(--am-fg-secondary);
 }
 
-.am-detail-desc {
-  margin: 2px 0 0;
-  font-size: 12px;
-  line-height: 1.5;
+.am-empty-box h3 {
+  margin: 4px 0 0;
+  font-size: 16.5px;
+  font-weight: 670;
+  color: var(--am-fg);
+}
+
+.am-empty-box p {
+  margin: 0;
+  max-width: 460px;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.am-empty-actions {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.am-empty-inline {
+  margin-top: 18px;
+  padding: 28px 16px;
+  border-radius: 14px;
+  background: var(--am-muted-surface);
+  text-align: center;
+  font-size: 13px;
   color: var(--am-fg-muted);
 }
 
-.clamp-3 {
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+/* Spotlight Search Capsule & Now Playing Card */
+.am-spotlight-header {
+  display: flex;
+  align-items: center;
+  margin-bottom: 18px;
 }
 
-.am-detail-actions {
+.am-spotlight-capsule {
+  position: relative;
   display: flex;
+  align-items: center;
+  width: 100%;
+  max-width: 520px;
+  height: 40px;
+  padding: 0 6px 0 13px;
+  border-radius: 12px;
+  border: 1px solid var(--am-border);
+  background: var(--am-input-bg);
+  transition:
+    background-color 180ms var(--am-spring),
+    border-color 180ms var(--am-spring),
+    box-shadow 180ms var(--am-spring);
+}
+
+.am-spotlight-capsule.compact {
+  max-width: 380px;
+  height: 36px;
+}
+
+.am-spotlight-capsule:focus-within {
+  background: var(--am-input-focus-bg);
+  border-color: var(--am-accent);
+  box-shadow: 0 0 0 3px var(--am-accent-soft);
+}
+
+.am-spotlight-icon {
+  color: var(--am-fg-muted);
+  flex-shrink: 0;
+}
+
+.am-spotlight-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--am-fg);
+  font: inherit;
+  font-size: 13.2px;
+  padding: 0 10px;
+  outline: none;
+}
+
+.am-spotlight-input::placeholder {
+  color: var(--am-fg-muted);
+}
+
+.am-spotlight-clear {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 0;
+  background: transparent;
+  color: var(--am-fg-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  margin-right: 4px;
+}
+
+.am-spotlight-clear:hover {
+  background: var(--am-surface-hover);
+  color: var(--am-fg);
+}
+
+.am-spotlight-submit {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 0;
+  background: var(--am-accent);
+  color: var(--am-accent-fg);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    opacity 150ms ease,
+    transform 130ms var(--am-spring);
+}
+
+.am-spotlight-submit:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.am-nowplaying-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 18px;
+  border-radius: 16px;
+  border: 1px solid var(--am-border);
+  background: var(--am-surface);
   flex-wrap: wrap;
+}
+
+.am-nowplaying-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.am-nowplaying-art {
+  width: 54px;
+  height: 54px;
+  border-radius: 11px;
+  object-fit: cover;
+  flex-shrink: 0;
+  box-shadow: var(--am-cover-shadow);
+}
+
+.am-nowplaying-art.fallback {
+  background: var(--am-accent-soft);
+  color: var(--am-accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.am-nowplaying-meta {
+  min-width: 0;
+}
+
+.am-nowplaying-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--am-accent);
+}
+
+.am-nowplaying-title {
+  margin-top: 2px;
+  font-size: 15px;
+  font-weight: 680;
+  color: var(--am-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.am-nowplaying-sub {
+  margin-top: 1px;
+  font-size: 12.2px;
+  color: var(--am-fg-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.am-nowplaying-actions {
+  display: flex;
+  align-items: center;
   gap: 8px;
-  margin-top: 6px;
+  flex-wrap: wrap;
+}
+
+/* Sub-Pages: Editorial Hero & Breadcrumb */
+.am-detail-page {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.am-breadcrumb-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.am-back-pill {
+  height: 32px;
+  padding: 0 12px 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--am-border);
+  background: var(--am-surface);
+  color: var(--am-fg);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    transform 130ms var(--am-spring);
+}
+
+.am-back-pill:hover {
+  background: var(--am-surface-hover);
+  border-color: var(--am-border-strong);
+}
+
+.am-back-pill:active {
+  transform: scale(0.97);
+}
+
+.am-crumb-root {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: var(--am-fg-secondary);
+  font: inherit;
+  font-size: 12.2px;
+  cursor: pointer;
+}
+
+.am-crumb-root:hover {
+  color: var(--am-fg);
+  background: var(--am-surface-hover);
+}
+
+.am-editorial-hero {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 26px;
+  padding: 22px 24px;
+  border-radius: 20px;
+  overflow: hidden;
+  background: var(--am-surface);
+  border: 1px solid var(--am-hairline);
+  min-width: 0;
+}
+
+.am-editorial-glow {
+  position: absolute;
+  inset: -30%;
+  background-size: cover;
+  background-position: center;
+  filter: blur(56px) saturate(170%);
+  opacity: 0.18;
+  pointer-events: none;
+  z-index: 0;
+}
+
+@media (max-width: 640px) {
+  .am-editorial-hero {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 18px;
+  }
+}
+
+.am-editorial-art {
+  position: relative;
+  z-index: 1;
+  width: 146px;
+  height: 146px;
+  object-fit: cover;
+  flex-shrink: 0;
+  box-shadow: var(--am-cover-shadow-hover);
+}
+
+.am-editorial-art.artist {
+  border-radius: 50%;
+}
+
+.am-editorial-art.album {
+  border-radius: 16px;
+}
+
+.am-editorial-art-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--am-accent-soft);
+  color: var(--am-accent);
+}
+
+.am-editorial-copy {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-width: 0;
+}
+
+.am-editorial-eyebrow {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--am-accent);
+}
+
+.am-editorial-title {
+  margin: 5px 0 7px;
+  font-size: 28px;
+  font-weight: 780;
+  letter-spacing: -0.028em;
+  color: var(--am-fg);
+  line-height: 1.18;
+}
+
+.am-editorial-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 520;
+  color: var(--am-fg-secondary);
+}
+
+.am-author-link {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--am-accent);
+  font: inherit;
+  font-weight: 620;
+  cursor: pointer;
+}
+
+.am-author-link:hover {
+  text-decoration: underline;
+}
+
+.am-editorial-bio {
+  margin: 10px 0 0;
+  max-width: 780px;
+  font-size: 12.6px;
+  line-height: 1.58;
+  color: var(--am-fg-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.am-editorial-bio.expanded {
+  display: block;
+  -webkit-line-clamp: unset;
+}
+
+.am-editorial-actions {
+  margin-top: 16px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.am-detail-filter-row {
+  margin-top: 16px;
+}
+
+.am-album-tracklist {
+  margin-top: 18px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .am-infinite-sentinel {
@@ -1968,41 +3250,131 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 14px 0 6px;
+  padding: 16px 0 6px;
   font-size: 12px;
   color: var(--am-fg-muted);
 }
 
-.am-spin {
-  animation: am-rot 0.9s linear infinite;
+/* Circular Artist Portrait Shelf */
+.am-artist-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: 20px 16px;
 }
 
-@keyframes am-rot {
-  to {
-    transform: rotate(360deg);
-  }
+.am-artist-circle-card {
+  border: 0;
+  background: transparent;
+  padding: 10px 8px;
+  border-radius: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  cursor: pointer;
+  color: var(--am-fg);
+  font: inherit;
+  min-width: 0;
+  transition:
+    background-color 180ms var(--am-spring),
+    transform 200ms var(--am-spring);
 }
 
+.am-artist-circle-card:hover {
+  background: var(--am-surface-hover);
+  transform: translateY(-2px);
+}
+
+.am-artist-circle-card img,
+.am-artist-circle-fallback {
+  width: 102px;
+  height: 102px;
+  border-radius: 50%;
+  object-fit: cover;
+  box-shadow: var(--am-cover-shadow);
+  margin-bottom: 10px;
+  transition: transform 240ms var(--am-spring);
+}
+
+.am-artist-circle-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--am-accent-soft);
+  color: var(--am-accent);
+}
+
+.am-artist-circle-card:hover img {
+  transform: scale(1.045);
+}
+
+.am-artist-cname {
+  width: 100%;
+  font-size: 13.5px;
+  font-weight: 620;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.am-artist-csub {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--am-fg-secondary);
+}
+
+/* Listening Report & Scrobble Strip (Zero Horizontal Overflow!) */
 .am-scrobble-strip {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 11px 15px;
+  gap: 16px;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
   margin-bottom: 14px;
-  border-radius: 13px;
+  padding: 13px 16px;
+  border-radius: 14px;
   border: 1px solid var(--am-border);
   background: var(--am-surface-solid);
+}
+
+.am-scrobble-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.am-scrobble-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  margin-top: 5px;
+  flex-shrink: 0;
+  background: var(--am-fg-muted);
+  opacity: 0.45;
+}
+
+.am-scrobble-dot.active {
+  background: var(--am-accent);
+  opacity: 1;
+  box-shadow: 0 0 0 4px var(--am-accent-soft);
+}
+
+.am-scrobble-copy {
   min-width: 0;
 }
 
-.am-scrobble-strip strong {
-  display: block;
+.am-scrobble-title {
   font-size: 13px;
+  font-weight: 610;
   color: var(--am-fg);
 }
 
-.am-scrobble-strip span {
+.am-scrobble-sub {
+  margin-top: 2px;
   font-size: 11.8px;
   color: var(--am-fg-secondary);
 }
@@ -2013,6 +3385,7 @@ onBeforeUnmount(() => {
   gap: 12px;
   margin-bottom: 14px;
   min-width: 0;
+  max-width: 100%;
 }
 
 @media (max-width: 720px) {
@@ -2074,6 +3447,7 @@ onBeforeUnmount(() => {
   border: 1px solid var(--am-border);
   background: var(--am-surface-solid);
   min-width: 0;
+  max-width: 100%;
   overflow-x: clip;
 }
 
@@ -2091,6 +3465,7 @@ onBeforeUnmount(() => {
   gap: 10px;
   align-items: end;
   min-width: 0;
+  max-width: 100%;
 }
 
 .am-replay-bar-col {
@@ -2135,200 +3510,190 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.am-now-strip {
+/* Settings Grouped Card + Disclaimer */
+.am-settings-panel {
+  max-width: 780px;
+  border-radius: 16px;
+  border: 1px solid var(--am-border);
+  background: var(--am-surface);
+  padding: 4px 20px;
+}
+
+.am-setting-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding: 12px 15px;
-  margin-bottom: 14px;
-  border-radius: 14px;
-  border: 1px solid var(--am-border);
-  background: var(--am-surface-solid);
+  gap: 20px;
+  padding: 16px 2px;
+  border-bottom: 1px solid var(--am-hairline);
 }
 
-.am-now-left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
+.am-setting-row.last {
+  border-bottom: 0;
 }
 
-.am-now-cover {
-  width: 42px;
-  height: 42px;
-  border-radius: 8px;
-  object-fit: cover;
-}
-
-.am-now-copy {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.am-now-copy strong {
+.am-setting-title {
   font-size: 13.5px;
+  font-weight: 590;
   color: var(--am-fg);
 }
 
-.am-now-copy span {
+.am-setting-desc {
+  margin-top: 3px;
   font-size: 12px;
+  line-height: 1.45;
   color: var(--am-fg-secondary);
 }
 
-.am-now-btns {
-  display: flex;
-  gap: 6px;
-}
-
-.am-search-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  margin-bottom: 18px;
-  border-radius: 12px;
+.am-hub-disclaimer {
+  max-width: 780px;
+  margin-top: 14px;
+  padding: 14px 18px;
+  border-radius: 14px;
   border: 1px solid var(--am-border);
-  background: var(--am-surface-solid);
+  background: var(--am-muted-surface);
 }
 
-.am-search-input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  outline: none;
-  background: transparent;
-  color: var(--am-fg);
-  font-size: 13px;
+.am-hub-disclaimer-title {
+  font-size: 12.5px;
+  font-weight: 620;
+  color: var(--am-fg-secondary);
+  margin-bottom: 5px;
 }
 
-.am-curated-chips {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-  gap: 10px;
-}
-
-.am-artist-pill {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  padding: 11px 14px;
-  border-radius: 12px;
-  border: 1px solid var(--am-border);
-  background: var(--am-surface-solid);
-  cursor: pointer;
-  text-align: left;
-  transition: border-color 0.16s ease;
-}
-
-.am-artist-pill:hover {
-  border-color: var(--am-accent);
-}
-
-.am-artist-pill strong {
-  font-size: 13.5px;
-  color: var(--am-fg);
-}
-
-.am-artist-pill span {
-  font-size: 11.5px;
+.am-hub-disclaimer-intro {
+  margin: 0;
+  font-size: 11.8px;
+  line-height: 1.55;
   color: var(--am-fg-muted);
 }
 
-.am-settings-card-inline {
-  border-radius: 14px;
-  border: 1px solid var(--am-border);
-  background: var(--am-surface-solid);
-  padding: 4px 16px;
+.am-hub-disclaimer-list {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  font-size: 11.8px;
+  line-height: 1.55;
+  color: var(--am-fg-muted);
 }
 
-.am-set-row {
+.am-hub-disclaimer-list li + li {
+  margin-top: 2px;
+}
+
+/* Push Studio Modal Styles */
+.am-modal-option-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 14px 0;
-  border-bottom: 1px solid var(--am-hairline);
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--am-muted-surface);
+  cursor: pointer;
 }
 
-.am-set-row.last {
-  border-bottom: 0;
+.am-push-studio {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 12px;
+  align-items: stretch;
 }
 
-.am-set-row strong {
-  font-size: 13.5px;
-  color: var(--am-fg);
+@media (max-width: 580px) {
+  .am-push-studio {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .am-push-arrow {
+    display: none;
+  }
 }
 
-.am-set-row p {
-  margin: 3px 0 0;
-  font-size: 12px;
-  color: var(--am-fg-secondary);
-}
-
-.am-empty-signin {
+.am-push-col {
   display: flex;
   flex-direction: column;
+  min-width: 0;
+}
+
+.am-push-col-title {
+  font-size: 12px;
+  font-weight: 620;
+  color: var(--am-fg-secondary);
+  margin-bottom: 8px;
+}
+
+.am-push-arrow {
+  display: flex;
   align-items: center;
-  text-align: center;
-  gap: 10px;
-  padding: 42px 20px;
-  border-radius: 16px;
-  border: 1px dashed var(--am-border);
-  color: var(--am-fg-secondary);
-}
-
-.am-empty-signin h3 {
-  margin: 0;
-  font-size: 16px;
-  color: var(--am-fg);
-}
-
-.am-empty-signin p {
-  margin: 0;
-  max-width: 420px;
-  font-size: 12.5px;
-  line-height: 1.5;
-}
-
-.am-empty-box {
-  padding: 28px 16px;
-  text-align: center;
-  font-size: 13px;
+  justify-content: center;
   color: var(--am-fg-muted);
+  padding-top: 24px;
 }
 
-.am-modal-form {
+.am-pick-list {
+  height: 220px;
+  overflow-y: auto;
+  border-radius: 11px;
+  border: 1px solid var(--am-border);
+  background: var(--am-input-bg);
+  padding: 4px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 3px;
 }
 
-.am-field-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--am-fg-secondary);
-}
-
-.am-input,
-.am-select {
-  width: 100%;
-  padding: 9px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--am-border);
-  background: var(--am-surface-solid);
+.am-pick-item {
+  border: 0;
+  background: transparent;
   color: var(--am-fg);
-  font-size: 13px;
-  outline: none;
+  font: inherit;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  transition: background-color 140ms ease;
 }
 
-.am-modal-foot {
+.am-pick-item:hover {
+  background: var(--am-surface-hover);
+}
+
+.am-pick-item.selected {
+  background: var(--am-accent-soft);
+  color: var(--am-accent);
+}
+
+.am-pick-main {
+  min-width: 0;
   display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 6px;
+  flex-direction: column;
+}
+
+.am-pick-name {
+  font-size: 12.5px;
+  font-weight: 580;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.am-pick-sub {
+  font-size: 11px;
+  opacity: 0.75;
+  margin-top: 1px;
+}
+
+.am-pick-check {
+  flex-shrink: 0;
+}
+
+.am-pick-empty {
+  padding: 32px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--am-fg-muted);
 }
 </style>

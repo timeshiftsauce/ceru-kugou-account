@@ -31,6 +31,7 @@ export interface KgSessionRecord {
   nickname?: string
   avatarUrl?: string
   vipLevel?: 'FREE' | 'VIP' | 'SVIP'
+  vipLabel?: string
   vipExpireAt?: number
   loginType: 'qr' | 'wx' | 'cookie'
   tokenCreatedAt: number

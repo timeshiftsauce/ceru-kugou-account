@@ -20,6 +20,7 @@ import {
 import {
   createFallbackPngDataUrl,
   decodeHtmlEntities,
+  encodeQrPngFromModules,
   kgAesDecrypt,
   kgAesEncrypt,
   md5Hex,
@@ -152,11 +153,20 @@ export class KgAuthManager {
       throw new KgApiError('NETWORK_ERROR', '获取酷狗登录二维码失败，请稍后重试')
     }
     const qrUrl = `https://h5.kugou.com/apps/loginQRCode/html/index.html?qrcode=${encodeURIComponent(key)}`
-    const qrImage = await QRCode.toDataURL(qrUrl, {
-      errorCorrectionLevel: 'M',
-      margin: 2,
-      width: 280,
-    }).catch(() => createFallbackPngDataUrl())
+    const rawUpstreamPng = String(resp?.data?.qrcode_img || '').trim()
+    let qrImage = ''
+    if (rawUpstreamPng.startsWith('data:image/png;base64,iVBORw0KGgo')) {
+      qrImage = rawUpstreamPng
+    } else if (rawUpstreamPng.startsWith('iVBORw0KGgo')) {
+      qrImage = `data:image/png;base64,${rawUpstreamPng}`
+    } else {
+      try {
+        const parsed = QRCode.create(qrUrl, { errorCorrectionLevel: 'M' })
+        qrImage = encodeQrPngFromModules(parsed.modules, 7, 2)
+      } catch {
+        qrImage = createFallbackPngDataUrl()
+      }
+    }
 
     this.client.log('info', '[auth] 已生成酷狗 App 登录二维码', { keyPrefix: key.slice(0, 8) })
     return {
@@ -312,21 +322,19 @@ export class KgAuthManager {
       throw new KgApiError('NETWORK_ERROR', '生成微信登录二维码失败')
     }
 
+    const confirmUrl = `https://open.weixin.qq.com/connect/confirm?uuid=${encodeURIComponent(uuid)}`
     let qrImage = ''
-    if (rawB64) {
-      qrImage = rawB64.startsWith('data:image/') ? rawB64 : `data:image/jpeg;base64,${rawB64}`
-      // Convert JPEG base64 to PNG data URL if needed by strict PNG check
-      if (!qrImage.startsWith('data:image/png;base64,')) {
-        const confirmUrl = `https://open.weixin.qq.com/connect/confirm?uuid=${encodeURIComponent(uuid)}`
-        qrImage = await QRCode.toDataURL(confirmUrl, { margin: 2, width: 280 }).catch(
-          () => createFallbackPngDataUrl(),
-        )
-      }
+    if (rawB64.startsWith('data:image/png;base64,iVBORw0KGgo')) {
+      qrImage = rawB64
+    } else if (rawB64.startsWith('iVBORw0KGgo')) {
+      qrImage = `data:image/png;base64,${rawB64}`
     } else {
-      const confirmUrl = `https://open.weixin.qq.com/connect/confirm?uuid=${encodeURIComponent(uuid)}`
-      qrImage = await QRCode.toDataURL(confirmUrl, { margin: 2, width: 280 }).catch(
-        () => createFallbackPngDataUrl(),
-      )
+      try {
+        const parsed = QRCode.create(confirmUrl, { errorCorrectionLevel: 'M' })
+        qrImage = encodeQrPngFromModules(parsed.modules, 7, 2)
+      } catch {
+        qrImage = createFallbackPngDataUrl()
+      }
     }
 
     this.client.log('info', '[auth] 已生成酷狗微信登录二维码', { uuidPrefix: uuid.slice(0, 8) })

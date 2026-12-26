@@ -685,11 +685,12 @@ export default definePlugin(async (ctx) => {
               avatarUrl: finalSess.avatarUrl || '',
               vipLevel: finalSess.vipLevel || 'FREE',
               vipLabel:
-                finalSess.vipLevel === 'SVIP'
-                  ? '豪华 VIP'
+                finalSess.vipLabel ||
+                (finalSess.vipLevel === 'SVIP'
+                  ? '超级 VIP'
                   : finalSess.vipLevel === 'VIP'
-                    ? '畅听 VIP'
-                    : '酷狗听友',
+                    ? '豪华 VIP'
+                    : '酷狗听友'),
               vipExpireAt: finalSess.vipExpireAt,
               loginType: finalSess.loginType,
             }
@@ -1634,7 +1635,15 @@ export default definePlugin(async (ctx) => {
     })
 
     // Login modal actions
-    registerAction('login.state', async () => {
+    registerAction('login.state', async (_input, op) => {
+      if (
+        loginCustomState.channel !== 'cookie' &&
+        !loginCustomState.qrImage &&
+        loginCustomState.status !== 'error' &&
+        !hostLoginActive
+      ) {
+        await initChallengeForChannel(loginCustomState.channel || 'kg', op).catch(() => null)
+      }
       await ctx.ui.views
         .setState('login', {
           status: loginCustomState.status,

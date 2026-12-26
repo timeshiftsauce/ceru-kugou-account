@@ -45,7 +45,7 @@ onMounted(() => {
           <div class="am-settings-desc">在播放器或歌单中点亮红心时，自动同步到已登录的酷狗音乐「我喜欢」</div>
         </div>
         <UiSwitch
-          :model-value="state.settings?.syncLikeOnHeart ?? true"
+          :model-value="state?.settings?.syncLikeOnHeart ?? true"
           :disabled="saving"
           @change="(v) => handleToggle({ syncLikeOnHeart: v })"
         />
@@ -56,8 +56,8 @@ onMounted(() => {
           <div class="am-settings-title">
             听歌历史与等级时长同步回酷狗
             <span
-              v-if="state.scrobbleStatus?.sessionReportedCount"
-              class="am-badge am-badge-accent"
+              v-if="state?.scrobbleStatus?.sessionReportedCount"
+              class="am-badge accent"
               style="margin-left: 8px; vertical-align: middle"
             >
               本次已回传 {{ state.scrobbleStatus.sessionReportedCount }} 首
@@ -68,7 +68,7 @@ onMounted(() => {
           </div>
         </div>
         <UiSwitch
-          :model-value="state.settings?.syncListeningHistory ?? true"
+          :model-value="state?.settings?.syncListeningHistory ?? true"
           :disabled="saving"
           @change="(v) => handleToggle({ syncListeningHistory: v })"
         />
@@ -80,7 +80,7 @@ onMounted(() => {
           <div class="am-settings-desc">播放已上传至个人酷狗云盘的曲目（或标准版权受限时）优先尝试个人云盘直链播放</div>
         </div>
         <UiSwitch
-          :model-value="state.settings?.preferCloudDrive ?? true"
+          :model-value="state?.settings?.preferCloudDrive ?? true"
           :disabled="saving"
           @change="(v) => handleToggle({ preferCloudDrive: v })"
         />
@@ -92,7 +92,7 @@ onMounted(() => {
           <div class="am-settings-desc">启用 KRC 逐字时间轴解码，驱动全屏歌词逐字高亮跳动</div>
         </div>
         <UiSwitch
-          :model-value="state.settings?.enableKrcWordTiming ?? true"
+          :model-value="state?.settings?.enableKrcWordTiming ?? true"
           :disabled="saving"
           @change="(v) => handleToggle({ enableKrcWordTiming: v })"
         />
@@ -104,7 +104,7 @@ onMounted(() => {
           <div class="am-settings-desc">自动解析 KRC 内嵌多语言音译/译文，展示中文翻译及逐字罗马音注音</div>
         </div>
         <UiSwitch
-          :model-value="state.settings?.enableTranslation ?? true"
+          :model-value="state?.settings?.enableTranslation ?? true"
           :disabled="saving"
           @change="(v) => handleToggle({ enableTranslation: v, enableRomanization: v })"
         />
@@ -116,7 +116,7 @@ onMounted(() => {
           <div class="am-settings-desc">默认关闭以便触发跨源换源；开启后在无权限时允许回退播放官方 60 秒试听片段</div>
         </div>
         <UiSwitch
-          :model-value="state.settings?.allowTrialFallback ?? false"
+          :model-value="state?.settings?.allowTrialFallback ?? false"
           :disabled="saving"
           @change="(v) => handleToggle({ allowTrialFallback: v })"
         />

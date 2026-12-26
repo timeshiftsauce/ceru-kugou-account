@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import '../styles/apple-shadcn.css'
-import { computed, markRaw, onMounted, ref } from 'vue'
+import { computed, markRaw, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   ChevronDown,
   ChevronUp,
@@ -88,16 +88,31 @@ const refreshingRadar = ref(false)
 const radioBusy = ref(false)
 const reloginBusy = ref(false)
 const areaBusy = ref(false)
+const playingPlaylistId = ref<string | null>(null)
 
-const ctxMenuOpen = ref(false)
-const ctxMenuX = ref(0)
-const ctxMenuY = ref(0)
-const ctxMenuHeader = ref<UiContextMenuHeader | undefined>(undefined)
-const ctxMenuItems = ref<UiContextMenuItem[]>([])
-let ctxMenuActions: Record<string, () => void> = {}
+const ctxMenu = ref<{
+  open: boolean
+  x: number
+  y: number
+  header?: UiContextMenuHeader
+  items: UiContextMenuItem[]
+  handlers: Record<string, () => void | Promise<void>>
+}>({
+  open: false,
+  x: 0,
+  y: 0,
+  header: undefined,
+  items: [],
+  handlers: {},
+})
+
+function closeCtxMenu() {
+  ctxMenu.value.open = false
+}
 
 function handleCtxMenuSelect(id: string) {
-  ctxMenuActions[id]?.()
+  const fn = ctxMenu.value.handlers[id]
+  if (fn) void fn()
 }
 
 function notify(level: 'info' | 'success' | 'warning' | 'error', rawMsg: unknown) {
@@ -105,6 +120,19 @@ function notify(level: 'info' | 'success' | 'warning' | 'error', rawMsg: unknown
   if (!message) return
   if (/^未开启「.+?」权限/.test(message) || /登录已过期且自动续期失败/.test(message)) return
   void toastAction({ level, message }).catch(() => {})
+}
+
+async function copyTextSafe(text: string, label: string) {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+      notify('success', `已复制${label}`)
+      return
+    }
+  } catch {
+    // Fallback below
+  }
+  notify('info', `${label}：${text}`)
 }
 
 async function handleOpenRelogin() {
@@ -124,7 +152,7 @@ const trackShelfTabs = computed(() => {
   if ((state.value?.dailyTracks?.length || 0) > 0) {
     tabs.push({
       value: 'daily',
-      label: state.value?.signedIn ? '每日推荐' : '热门精选',
+      label: state.value?.signedIn ? '今日私享' : '热门精选',
       badge: state.value.dailyTracks.length,
     })
   }
@@ -138,16 +166,16 @@ const trackShelfTabs = computed(() => {
   if ((state.value?.newSongs?.length || 0) > 0) {
     tabs.push({
       value: 'new',
-      label: '新歌速递',
+      label: '新歌首发',
       badge: state.value.newSongs.length,
     })
   }
   return tabs.length
     ? tabs
     : [
-        { value: 'daily', label: '每日推荐' },
+        { value: 'daily', label: '精选推荐' },
         { value: 'radar', label: '风格雷达' },
-        { value: 'new', label: '新歌速递' },
+        { value: 'new', label: '新歌首发' },
       ]
 })
 
@@ -171,9 +199,9 @@ const visibleTracks = computed(() =>
 const dailyCollageCovers = computed(() => {
   const pool = state.value?.dailyTracks?.length
     ? state.value.dailyTracks
-    : state.value?.radarTracks?.length
-      ? state.value.radarTracks
-      : state.value?.newSongs || []
+    : state.value?.newSongs?.length
+      ? state.value.newSongs
+      : state.value?.radarTracks || []
   const urls: string[] = []
   for (const t of pool) {
     if (t.artworkUrl && !urls.includes(t.artworkUrl)) {
@@ -184,48 +212,40 @@ const dailyCollageCovers = computed(() => {
   return urls
 })
 
-async function handlePlayShelf(targetTrack?: HubSerializedTrack) {
-  const list = currentShelfTracks.value
+const radarHeroCover = computed(() => {
+  return state.value?.radarTracks?.find((t) => t.artworkUrl)?.artworkUrl || ''
+})
+
+function playTrackList(list: HubSerializedTrack[], selected?: HubSerializedTrack) {
   if (!list.length) return
-  try {
-    const refs = list.map((t) => toCompactTrackRef(t.ref))
-    await playAction({
-      refs,
-      ...(targetTrack ? { ref: toCompactTrackRef(targetTrack.ref) } : {}),
-    })
-  } catch (err) {
-    notify('error', err)
-  }
+  const target = selected || list[0]
+  void playAction({
+    refs: list.map((t) => toCompactTrackRef(t.ref, t.title, t.artist)),
+    ref: toCompactTrackRef(target.ref, target.title, target.artist),
+  }).catch((err) => notify('error', err))
 }
 
-async function handlePlayDailyHero() {
-  const pool = state.value?.dailyTracks?.length
-    ? state.value.dailyTracks
-    : currentShelfTracks.value
-  if (!pool.length) return
-  try {
-    await playAction({ refs: pool.map((t) => toCompactTrackRef(t.ref)) })
-  } catch (err) {
-    notify('error', err)
-  }
-}
-
-async function handleStartRadio(mode: 'fm' | 'ai' | 'current', seedTrack?: HubSerializedTrack) {
+async function toggleRadio(mode: 'fm' | 'ai' | 'current' = 'fm', seedTrack?: HubSerializedTrack) {
   if (radioBusy.value) return
   radioBusy.value = true
   try {
-    await startRadioAction({
-      mode,
-      ...(seedTrack ? { seedTrack: toPlainJson(seedTrack) } : {}),
-    })
-    notify(
-      'success',
-      mode === 'current'
-        ? `已开启「${seedTrack?.title || '当前歌曲'}」相似漫游电台`
-        : mode === 'ai'
-          ? '已开启酷狗 AI 探索电台'
-          : '已开启酷狗私人 FM 电台',
-    )
+    if (state.value?.radio?.active && mode === 'fm' && !seedTrack) {
+      await stopRadioAction({ restore: true })
+      notify('info', '已退出漫游并恢复原播放队列')
+    } else {
+      const snap = (await startRadioAction({
+        mode,
+        ...(seedTrack ? { seedTrack: toPlainJson(seedTrack) } : {}),
+      })) as { seedTitle?: string } | null
+      notify(
+        'success',
+        mode === 'current'
+          ? `已围绕「${snap?.seedTitle || seedTrack?.title || '当前歌曲'}」开启相似漫游`
+          : mode === 'ai'
+            ? '已开启酷狗 AI 探索电台'
+            : '已开启酷狗私人漫游电台',
+      )
+    }
   } catch (err) {
     notify('error', err)
   } finally {
@@ -233,12 +253,12 @@ async function handleStartRadio(mode: 'fm' | 'ai' | 'current', seedTrack?: HubSe
   }
 }
 
-async function handleStopRadio(restore = true) {
+async function stopAndRestoreRadio() {
   if (radioBusy.value) return
   radioBusy.value = true
   try {
-    await stopRadioAction({ restore })
-    notify('info', restore ? '已退出电台并恢复原播放队列' : '已停止私人电台')
+    await stopRadioAction({ restore: true })
+    notify('info', '已退出电台并恢复原播放队列')
   } catch (err) {
     notify('error', err)
   } finally {
@@ -251,7 +271,6 @@ async function handleRefreshAll() {
   refreshingAll.value = true
   try {
     await refreshAllAction()
-    notify('success', '已刷新酷狗推荐内容')
   } catch (err) {
     notify('error', err)
   } finally {
@@ -262,9 +281,9 @@ async function handleRefreshAll() {
 async function handleRefreshRadar() {
   if (refreshingRadar.value) return
   refreshingRadar.value = true
-  activeTrackShelf.value = 'radar'
   try {
     await refreshRadarAction()
+    activeTrackShelf.value = 'radar'
   } catch (err) {
     notify('error', err)
   } finally {
@@ -285,81 +304,144 @@ async function handleSelectNewSongArea(areaId: number) {
 }
 
 function handlePrefetchPlaylist(pl: DiscoverSerializedPlaylist) {
-  void prefetchPlaylistAction({ ref: toPlainJson(pl.ref), id: pl.id }).catch(() => {})
+  void prefetchPlaylistAction({ ref: toPlainJson(pl.ref), id: pl.id }).catch(() => undefined)
 }
 
-async function handleOpenPlaylist(pl: DiscoverSerializedPlaylist) {
+function openPlaylist(pl: DiscoverSerializedPlaylist) {
+  void openPlaylistAction({
+    ref: toPlainJson(pl.ref),
+    title: pl.title,
+    cover: pl.artworkUrl,
+    author: pl.author || pl.subtitle,
+    trackCount: pl.trackCount,
+    description: pl.description,
+  }).catch((err) => notify('error', err))
+}
+
+function importPlaylist(pl: DiscoverSerializedPlaylist) {
+  void importPlaylistCardAction({ ref: toPlainJson(pl.ref) }).catch((err) => notify('error', err))
+}
+
+async function handleDirectPlayPlaylist(pl: DiscoverSerializedPlaylist) {
+  if (playingPlaylistId.value) return
+  playingPlaylistId.value = pl.id
   try {
-    await openPlaylistAction({
-      ref: toPlainJson(pl.ref),
+    const res = (await playPlaylistAction({ ref: toPlainJson(pl.ref), id: pl.id })) as {
+      ok?: boolean
+      count?: number
+    } | null
+    notify(
+      'success',
+      res?.count ? `已开始播放「${pl.title}」(${res.count} 首)` : `已开始播放「${pl.title}」`,
+    )
+  } catch (err) {
+    notify('error', err)
+  } finally {
+    if (playingPlaylistId.value === pl.id) {
+      playingPlaylistId.value = null
+    }
+  }
+}
+
+function jumpToArtist(artistId: string, artistName?: string, artworkUrl?: string) {
+  if (!artistId && !artistName) return
+  void openHubAction({
+    tab: 'explore',
+    pendingExploreTarget: {
+      kind: 'artist',
+      mid: artistId || artistName || '',
+      name: artistName,
+      artworkUrl,
+    },
+  }).catch((err) => notify('error', err))
+}
+
+function jumpToAlbum(
+  albumId: string,
+  albumTitle?: string,
+  artworkUrl?: string,
+  artistName?: string,
+) {
+  if (!albumId) return
+  void openHubAction({
+    tab: 'explore',
+    pendingExploreTarget: {
+      kind: 'album',
+      mid: albumId,
+      title: albumTitle,
+      artworkUrl,
+      artistName,
+    },
+  }).catch((err) => notify('error', err))
+}
+
+function openPlaylistMenu(e: MouseEvent, pl: DiscoverSerializedPlaylist) {
+  const shareId = String(pl.ref?.id || pl.id)
+  const shareUrl = `https://www.kugou.com/yy/special/single/0.html?global_collection_id=${encodeURIComponent(shareId)}`
+  ctxMenu.value = {
+    open: true,
+    x: e.clientX,
+    y: e.clientY,
+    header: {
       title: pl.title,
-      cover: pl.artworkUrl,
-      author: pl.author || pl.subtitle,
-      trackCount: pl.trackCount,
-      description: pl.description,
-    })
-  } catch (err) {
-    notify('error', err)
+      subtitle: pl.author || (pl.trackCount ? `${pl.trackCount} 首曲目` : '酷狗音乐推荐歌单'),
+      coverUrl: pl.artworkUrl || undefined,
+    },
+    items: [
+      { id: 'play', label: '立即播放歌单', icon: markRaw(Play) },
+      { id: 'open', label: '打开歌单详情', icon: markRaw(ExternalLink) },
+      { id: 'import', label: '导入到澜音本地歌单', icon: markRaw(ListPlus), dividerBefore: true },
+      { id: 'copy', label: '复制歌单链接', icon: markRaw(Copy), dividerBefore: true },
+    ],
+    handlers: {
+      play: () => handleDirectPlayPlaylist(pl),
+      open: () => openPlaylist(pl),
+      import: () => importPlaylist(pl),
+      copy: () => copyTextSafe(shareUrl, '歌单链接'),
+    },
   }
 }
 
-async function handlePlayPlaylist(pl: DiscoverSerializedPlaylist) {
-  try {
-    await playPlaylistAction({ ref: toPlainJson(pl.ref), id: pl.id })
-  } catch (err) {
-    notify('error', err)
-  }
-}
-
-async function handleExploreArtist(track: HubSerializedTrack) {
-  const first = track.artists?.[0]
-  if (!first) return
-  try {
-    await openHubAction({
-      tab: 'explore',
-      pendingExploreTarget: {
-        kind: 'artist',
-        mid: first.mid || first.name,
-        name: first.name,
-        artworkUrl: track.artworkUrl,
+function openTrackMenu(e: MouseEvent, track: HubSerializedTrack, list: HubSerializedTrack[]) {
+  const primaryArtist = track.artists?.[0]
+  ctxMenu.value = {
+    open: true,
+    x: e.clientX,
+    y: e.clientY,
+    header: {
+      title: track.title,
+      subtitle: track.artist || track.albumTitle,
+      coverUrl: track.artworkUrl || undefined,
+    },
+    items: [
+      { id: 'play', label: '立即播放', icon: markRaw(Play) },
+      { id: 'radio', label: '以此曲开启相似漫游', icon: markRaw(Radio) },
+      {
+        id: 'like',
+        label: '收藏到酷狗音乐「我喜欢」',
+        icon: markRaw(Heart),
+        disabled: !state.value?.signedIn,
+        dividerBefore: true,
       },
-    })
-  } catch (err) {
-    notify('error', err)
-  }
-}
-
-async function handleExploreAlbum(track: HubSerializedTrack) {
-  if (!track.albumMid) return
-  try {
-    await openHubAction({
-      tab: 'explore',
-      pendingExploreTarget: {
-        kind: 'album',
-        mid: track.albumMid,
-        title: track.albumTitle,
-        artistName: track.artist,
-        artworkUrl: track.artworkUrl,
+      {
+        id: 'artist',
+        label: primaryArtist?.name ? `查看歌手 · ${primaryArtist.name}` : '查看歌手',
+        icon: markRaw(UserRound),
+        disabled: !primaryArtist?.mid && !primaryArtist?.name,
+        dividerBefore: true,
       },
-    })
-  } catch (err) {
-    notify('error', err)
-  }
-}
-
-function openTrackContextMenu(ev: MouseEvent, track: HubSerializedTrack) {
-  ctxMenuX.value = ev.clientX
-  ctxMenuY.value = ev.clientY
-  ctxMenuHeader.value = {
-    title: track.title,
-    subtitle: track.artist,
-    coverUrl: track.artworkUrl || undefined,
-  }
-  ctxMenuActions = {
-    play: () => void handlePlayShelf(track),
-    roam: () => void handleStartRadio('current', track),
-    like: () => {
-      void (async () => {
+      {
+        id: 'album',
+        label: track.albumTitle ? `查看专辑 · ${track.albumTitle}` : '查看专辑',
+        icon: markRaw(Disc3),
+        disabled: !track.albumMid,
+      },
+      { id: 'copy', label: '复制歌名与歌手', icon: markRaw(Copy), dividerBefore: true },
+    ],
+    handlers: {
+      play: () => playTrackList(list, track),
+      radio: () => toggleRadio('current', track),
+      like: async () => {
         try {
           const res = await likeKgTrackAction({
             hash: track.hash,
@@ -369,294 +451,367 @@ function openTrackContextMenu(ev: MouseEvent, track: HubSerializedTrack) {
           })
           if (res?.message) notify('success', res.message)
         } catch (err) {
-          notify('error', err)
+          notify('error', err || '收藏到酷狗音乐失败')
         }
-      })()
-    },
-    artist: () => void handleExploreArtist(track),
-    album: () => void handleExploreAlbum(track),
-    copy: () => {
-      void navigator.clipboard?.writeText(`${track.title} - ${track.artist}`)
-      notify('success', '已复制歌曲信息')
+      },
+      artist: () => {
+        if (primaryArtist) {
+          jumpToArtist(primaryArtist.mid || primaryArtist.name, primaryArtist.name, track.artworkUrl)
+        }
+      },
+      album: () => {
+        if (track.albumMid) {
+          jumpToAlbum(track.albumMid, track.albumTitle, track.artworkUrl, track.artist)
+        }
+      },
+      copy: () => copyTextSafe(`${track.title} - ${track.artist}`, '歌曲信息'),
     },
   }
-  const items: UiContextMenuItem[] = [
-    {
-      id: 'play',
-      label: '立即播放',
-      icon: markRaw(Play),
-    },
-    {
-      id: 'roam',
-      label: '以这首歌开始相似漫游',
-      icon: markRaw(Radio),
-    },
-    {
-      id: 'like',
-      label: '收藏到酷狗「我喜欢」',
-      icon: markRaw(Heart),
-    },
-  ]
-  if (track.artists?.[0]) {
-    items.push({
-      id: 'artist',
-      label: `查看歌手：${track.artists[0].name}`,
-      icon: markRaw(UserRound),
-      dividerBefore: true,
-    })
-  }
-  if (track.albumMid) {
-    items.push({
-      id: 'album',
-      label: `查看专辑：${track.albumTitle || '所属专辑'}`,
-      icon: markRaw(Disc3),
-    })
-  }
-  items.push({
-    id: 'copy',
-    label: '复制歌名与歌手',
-    icon: markRaw(Copy),
-    dividerBefore: true,
-  })
-  ctxMenuItems.value = items
-  ctxMenuOpen.value = true
 }
 
-function openPlaylistContextMenu(ev: MouseEvent, pl: DiscoverSerializedPlaylist) {
-  ctxMenuX.value = ev.clientX
-  ctxMenuY.value = ev.clientY
-  ctxMenuHeader.value = {
-    title: pl.title,
-    subtitle: pl.author || pl.subtitle,
-    coverUrl: pl.artworkUrl || undefined,
+const viewportRef = ref<HTMLElement | null>(null)
+let savedScrollTop = 0
+let isViewportVisible = true
+let isProgrammaticScroll = false
+let viewportResizeObserver: ResizeObserver | null = null
+
+function setViewportScrollInstant(top: number) {
+  const el = viewportRef.value
+  if (!el) return
+  const target = Math.max(0, top)
+  isProgrammaticScroll = true
+  try {
+    el.scrollTo({ top: target, behavior: 'instant' as ScrollBehavior })
+  } catch {
+    el.scrollTop = target
   }
-  ctxMenuActions = {
-    play: () => void handlePlayPlaylist(pl),
-    open: () => void handleOpenPlaylist(pl),
-    import: () => {
-      void (async () => {
-        try {
-          await importPlaylistCardAction({ ref: toPlainJson(pl.ref) })
-          notify('success', `已导入歌单「${pl.title}」`)
-        } catch (err) {
-          notify('error', err)
-        }
-      })()
-    },
+  if (Math.abs(el.scrollTop - target) > 1) {
+    el.scrollTop = target
   }
-  ctxMenuItems.value = [
-    {
-      id: 'play',
-      label: '直接播放整张歌单',
-      icon: markRaw(Play),
-    },
-    {
-      id: 'open',
-      label: '查看歌单曲目',
-      icon: markRaw(ExternalLink),
-    },
-    {
-      id: 'import',
-      label: '导入到澜音本地歌单',
-      icon: markRaw(ListPlus),
-      dividerBefore: true,
-    },
-  ]
-  ctxMenuOpen.value = true
+  queueMicrotask(() => {
+    isProgrammaticScroll = false
+  })
+}
+
+function handleViewportScroll() {
+  closeCtxMenu()
+  if (isProgrammaticScroll) return
+  const el = viewportRef.value
+  if (!el || !isViewportVisible || el.clientHeight <= 0) return
+  savedScrollTop = el.scrollTop
 }
 
 onMounted(async () => {
+  if (typeof ResizeObserver !== 'undefined' && viewportRef.value) {
+    viewportResizeObserver = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect
+      const nowVisible = Boolean(rect && rect.width > 0 && rect.height > 0)
+      const wasVisible = isViewportVisible
+      isViewportVisible = nowVisible
+      if (!wasVisible && nowVisible && savedScrollTop > 0) {
+        setViewportScrollInstant(savedScrollTop)
+      }
+    })
+    viewportResizeObserver.observe(viewportRef.value)
+  }
+
   if (!state.value?.loaded) {
     loadingInitial.value = true
-    try {
-      await loadRecommendState()
-    } finally {
-      loadingInitial.value = false
+  }
+  try {
+    await loadRecommendState()
+    if (!state.value?.dailyTracks?.length && state.value?.radarTracks?.length) {
+      activeTrackShelf.value = 'radar'
     }
-  } else {
-    void loadRecommendState().catch(() => {})
+  } catch (err) {
+    notify('error', err)
+  } finally {
+    loadingInitial.value = false
+  }
+})
+
+onBeforeUnmount(() => {
+  if (viewportResizeObserver) {
+    viewportResizeObserver.disconnect()
+    viewportResizeObserver = null
   }
 })
 </script>
 
 <template>
   <div
+    ref="viewportRef"
     class="am-viewport"
-    :class="{ 'is-isolated-frame': isIsolatedFrame }"
+    :class="{ 'am-home-bleed': !isIsolatedFrame }"
     :data-theme="theme"
+    @scroll="handleViewportScroll"
   >
-    <div class="am-page-inner">
-      <!-- Expired Login Warning Banner -->
-      <div v-if="state?.authExpired" class="am-expired-strip">
+    <div class="am-page-inner" :style="isIsolatedFrame ? { paddingInline: '4px' } : undefined">
+      <!-- Expired Session Prompt Bar -->
+      <div v-if="state.authExpired && !state.signedIn" class="am-expired-strip">
         <div class="am-expired-copy">
-          <strong>酷狗账号{{ state.authExpiredAccountName ? `「${state.authExpiredAccountName}」` : '' }}登录已过期</strong>
-          <span>自动续期未通过，重新登录后即可恢复每日推荐、会员无损音质与红心同步</span>
+          <strong>
+            酷狗音乐账号{{
+              state.authExpiredAccountName ? `「${state.authExpiredAccountName}」` : ''
+            }}登录已过期
+          </strong>
+          <span>续期令牌已失效，重新登录后即可恢复今日私享 30+ 首与蝰蛇高音质曲库</span>
         </div>
-        <UiButton variant="primary" size="sm" pill :loading="reloginBusy" @click="handleOpenRelogin">
-          重新登录
+        <UiButton
+          variant="primary"
+          size="sm"
+          pill
+          :loading="reloginBusy"
+          @click="handleOpenRelogin"
+        >
+          <span>重新登录酷狗音乐</span>
         </UiButton>
       </div>
 
-      <!-- Header -->
-      <div class="am-discover-header">
-        <div>
-          <h1 class="am-hero-title">现在就听</h1>
-          <p class="am-hero-sub">
-            <template v-if="state?.signedIn">
-              {{ state.nickname }} · 专属每日推荐、私人 FM 与高解析歌单精选
-            </template>
-            <template v-else>
-              酷狗音乐精选推荐 · 登录右上角酷狗账号解锁专属日推、私人 FM 与蝰蛇无损音质
-            </template>
-          </p>
+      <!-- Subtle Editorial Subheader (No duplicate giant "现在就听" heading!) -->
+      <div class="am-discover-topbar">
+        <div class="am-discover-greeting">
+          <span class="am-greeting-title">精选电台与私享</span>
+          <span class="am-section-sub">
+            {{
+              state.signedIn
+                ? `为 ${state.nickname || '你'} 实时定制`
+                : state.authExpired
+                  ? '当前处于访客模式，点击上方按钮可一键恢复登录'
+                  : '登录右上角酷狗音乐账号可解锁专属每日 30+ 首'
+            }}
+          </span>
         </div>
-        <div class="am-header-actions">
-          <UiButton variant="secondary" size="sm" pill @click="openHubAction({ tab: 'library' })">
-            <Compass :size="14" />
-            <span>我的酷狗音乐</span>
-          </UiButton>
-          <UiButton
-            variant="ghost"
-            size="sm"
-            pill
-            :loading="refreshingAll"
-            @click="handleRefreshAll"
-          >
-            <RefreshCw v-if="!refreshingAll" :size="14" />
-            <span>刷新</span>
-          </UiButton>
-        </div>
+        <UiButton
+          variant="ghost"
+          size="sm"
+          :loading="refreshingAll"
+          title="刷新全部推荐"
+          @click="handleRefreshAll"
+        >
+          <RefreshCw v-if="!refreshingAll" :size="13.5" />
+          <span>刷新</span>
+        </UiButton>
       </div>
 
-      <!-- Active Radio Bar -->
-      <Transition name="am-fade-slide">
-        <div v-if="state?.radio?.active" class="am-radio-banner">
-          <div class="am-radio-banner-left">
-            <span class="am-radio-pulse" />
+      <!-- Loading Skeleton -->
+      <div v-if="loadingInitial && !state.loaded" class="am-skeleton-grid">
+        <div v-for="n in 3" :key="n" class="am-skeleton-station" />
+      </div>
+
+      <!-- Apple Music Editorial Station Hero Cards (3-Column) -->
+      <section v-else class="am-station-grid">
+        <!-- Card 1: Daily 30+ -->
+        <article
+          class="am-station-card daily"
+          @click="
+            playTrackList(
+              state.dailyTracks?.length ? state.dailyTracks : currentShelfTracks,
+            )
+          "
+        >
+          <div class="am-station-top">
             <div>
-              <strong>
+              <div class="am-station-eyebrow">
+                <Sparkles :size="12" />
+                <span>{{ state.signedIn ? 'DAILY PICKS · 每日更新' : 'FEATURED MIX' }}</span>
+              </div>
+              <h3 class="am-station-name">
+                {{ state.signedIn ? '今日私享 30+ 首' : '热门精选曲目' }}
+              </h3>
+              <p class="am-station-caption">
                 {{
-                  state.radio.mode === 'current'
-                    ? `相似漫游 · ${state.radio.seedTitle || '当前种子'}`
-                    : state.radio.mode === 'ai'
-                      ? '酷狗 AI 探索电台播放中'
-                      : '酷狗私人 FM 随心听播放中'
+                  state.signedIn
+                    ? '贴合你的近期听歌口味与红心偏好，一键畅听'
+                    : `精选 ${currentShelfTracks.length || 20} 首当下流行热歌`
                 }}
-              </strong>
-              <span>已装载 {{ state.radio.totalAppended }} 首 · 播至队尾自动无感续歌</span>
+              </p>
+            </div>
+
+            <div v-if="dailyCollageCovers.length >= 4" class="am-mosaic">
+              <img v-for="(url, idx) in dailyCollageCovers" :key="idx" :src="url" alt="" />
+            </div>
+            <div v-else-if="dailyCollageCovers[0]" class="am-single-art">
+              <img :src="dailyCollageCovers[0]" alt="" />
             </div>
           </div>
-          <div class="am-radio-banner-actions">
-            <UiButton
-              v-if="state.radio.canRestore"
-              variant="secondary"
-              size="sm"
-              pill
-              :loading="radioBusy"
-              @click="handleStopRadio(true)"
-            >
-              <RotateCcw :size="13" />
-              <span>退出并还原队列</span>
-            </UiButton>
-            <UiButton
+
+          <div class="am-station-foot">
+            <span class="am-station-meta">
+              {{ state.dailyTracks?.length || currentShelfTracks.length || 0 }} 首单曲
+            </span>
+            <button type="button" class="am-station-play" aria-label="播放今日私享">
+              <Play :size="16" fill="currentColor" style="margin-left: 1.5px" />
+            </button>
+          </div>
+        </article>
+
+        <!-- Card 2: Personal FM & Similar Continuation Radio -->
+        <article
+          class="am-station-card radio"
+          :class="{ live: state.radio?.active }"
+          @click="toggleRadio('fm')"
+        >
+          <div class="am-station-top">
+            <div>
+              <div class="am-station-eyebrow">
+                <span v-if="state.radio?.active" class="am-eq">
+                  <span /><span /><span /><span />
+                </span>
+                <Radio v-else :size="12" />
+                <span>{{ state.radio?.active ? 'ON AIR · 正在漫游' : 'PERSONAL STATION' }}</span>
+              </div>
+              <h3 class="am-station-name">私人漫游电台</h3>
+              <p class="am-station-caption">
+                <template v-if="state.radio?.active">
+                  {{
+                    state.radio.mode === 'current' && state.radio.seedTitle
+                      ? `基于《${state.radio.seedTitle}》漫游 · 已续 ${state.radio.totalAppended} 首`
+                      : state.radio.mode === 'ai'
+                        ? `AI 探索电台无限续播 · 已续 ${state.radio.totalAppended} 首`
+                        : `私人 FM 无限续播 · 已续 ${state.radio.totalAppended} 首`
+                  }}
+                </template>
+                <template v-else>
+                  队尾自动无感续歌，退出一键恢复原播放队列
+                </template>
+              </p>
+            </div>
+          </div>
+
+          <div class="am-station-foot" @click.stop>
+            <div v-if="!state.radio?.active" class="am-station-chip-group">
+              <button
+                type="button"
+                class="am-station-chip"
+                :disabled="radioBusy"
+                @click="toggleRadio('ai')"
+              >
+                AI 探索
+              </button>
+              <button
+                type="button"
+                class="am-station-chip"
+                :disabled="radioBusy"
+                @click="toggleRadio('current')"
+              >
+                当前歌漫游
+              </button>
+            </div>
+            <button
               v-else
-              variant="ghost"
-              size="sm"
-              pill
-              :loading="radioBusy"
-              @click="handleStopRadio(false)"
+              type="button"
+              class="am-station-chip"
+              :disabled="radioBusy"
+              @click="stopAndRestoreRadio"
             >
-              停止电台
-            </UiButton>
-          </div>
-        </div>
-      </Transition>
+              <RotateCcw :size="12" />
+              <span>退出并还原队列</span>
+            </button>
 
-      <!-- Hero Bento Cards: Daily Recommend + Personal FM -->
-      <div class="am-hero-bento">
-        <div class="am-bento-card am-bento-daily" @click="handlePlayDailyHero">
-          <div class="am-bento-copy">
-            <span class="am-bento-eyebrow">
-              <Sparkles :size="12" />
-              {{ state?.signedIn ? 'FOR YOU · 每日 30+ 首' : 'FEATURED · 热门精选' }}
-            </span>
-            <h2 class="am-bento-heading">{{ state?.signedIn ? '今日专属推荐' : '酷狗热歌精选' }}</h2>
-            <p class="am-bento-desc">
-              {{
-                state?.signedIn
-                  ? '结合你的常听口味与收藏偏好每日更新，点击立即畅听全部'
-                  : '实时聚合全网高口碑热播单曲，点击一键开启播放'
-              }}
-            </p>
-            <div class="am-bento-btns" @click.stop>
-              <UiButton variant="primary" size="md" pill @click="handlePlayDailyHero">
-                <Play :size="14" />
-                <span>立即播放</span>
-              </UiButton>
+            <button
+              type="button"
+              class="am-station-play"
+              :disabled="radioBusy"
+              :aria-label="state.radio?.active ? '退出漫游' : '开启私人漫游'"
+              @click="toggleRadio('fm')"
+            >
+              <RotateCcw v-if="state.radio?.active" :size="15" />
+              <Play v-else :size="16" fill="currentColor" style="margin-left: 1.5px" />
+            </button>
+          </div>
+        </article>
+
+        <!-- Card 3: Style Radar -->
+        <article
+          class="am-station-card radar"
+          @click="playTrackList(state.radarTracks?.length ? state.radarTracks : currentShelfTracks)"
+        >
+          <div class="am-station-top">
+            <div>
+              <div class="am-station-eyebrow">
+                <Compass :size="12" />
+                <span>DISCOVERY RADAR</span>
+              </div>
+              <h3 class="am-station-name">风格雷达</h3>
+              <p class="am-station-caption">从熟悉旋律出发，挖掘潜在宝藏单曲</p>
+            </div>
+
+            <div v-if="radarHeroCover" class="am-single-art">
+              <img :src="radarHeroCover" alt="" />
             </div>
           </div>
-          <div v-if="dailyCollageCovers.length" class="am-collage-grid">
-            <img
-              v-for="(url, idx) in dailyCollageCovers"
-              :key="idx"
-              :src="url"
-              alt=""
-              loading="lazy"
-              class="am-collage-img"
-            />
-          </div>
-        </div>
 
-        <div class="am-bento-card am-bento-fm">
-          <div class="am-bento-copy">
-            <span class="am-bento-eyebrow">
-              <Radio :size="12" />
-              PERSONAL RADIO · 无限续歌
-            </span>
-            <h2 class="am-bento-heading">私人 FM 与相似漫游</h2>
-            <p class="am-bento-desc">自动备份当前播放列表，播至末尾自动续播不重样，随时一键还原原队列</p>
-            <div class="am-bento-btns">
-              <UiButton
-                variant="primary"
-                size="md"
-                pill
-                :loading="radioBusy"
-                @click="handleStartRadio('fm')"
-              >
-                <Radio :size="14" />
-                <span>私人 FM</span>
-              </UiButton>
-              <UiButton
-                variant="secondary"
-                size="md"
-                pill
-                :loading="radioBusy"
-                @click="handleStartRadio('ai')"
-              >
-                <span>AI 探索</span>
-              </UiButton>
-              <UiButton
-                variant="ghost"
-                size="md"
-                pill
-                :loading="radioBusy"
-                @click="handleStartRadio('current')"
-              >
-                <span>当前歌漫游</span>
-              </UiButton>
-            </div>
-          </div>
-        </div>
-      </div>
+          <div class="am-station-foot" @click.stop>
+            <button
+              type="button"
+              class="am-station-chip"
+              :disabled="refreshingRadar"
+              @click="handleRefreshRadar"
+            >
+              <RefreshCw :size="12" :class="{ 'am-spin': refreshingRadar }" />
+              <span>换一批雷达</span>
+            </button>
 
-      <!-- Track Shelf Section -->
-      <section class="am-section">
+            <button
+              type="button"
+              class="am-station-play"
+              aria-label="播放风格雷达"
+              @click="
+                playTrackList(state.radarTracks?.length ? state.radarTracks : currentShelfTracks)
+              "
+            >
+              <Play :size="16" fill="currentColor" style="margin-left: 1.5px" />
+            </button>
+          </div>
+        </article>
+      </section>
+
+      <!-- Shelf 2: Recommended Playlists (Apple Music Square Cover Grid) -->
+      <section v-if="state.playlists?.length" class="am-section">
         <div class="am-section-head">
-          <div class="am-shelf-head-left">
+          <h2 class="am-section-title">
+            {{ state.signedIn ? '为你推荐歌单' : '精选歌单' }}
+          </h2>
+        </div>
+
+        <div class="am-cover-grid">
+          <ArtworkCard
+            v-for="pl in state.playlists.slice(0, 12)"
+            :key="pl.id"
+            :title="pl.title"
+            :subtitle="pl.subtitle"
+            :artwork-url="pl.artworkUrl"
+            :badge="pl.trackCount ? `${pl.trackCount} 首` : undefined"
+            show-import
+            separate-play-action
+            :play-loading="playingPlaylistId === pl.id"
+            show-menu-button
+            @open="openPlaylist(pl)"
+            @play="handleDirectPlayPlaylist(pl)"
+            @prefetch="handlePrefetchPlaylist(pl)"
+            @import="importPlaylist(pl)"
+            @contextmenu="(e) => openPlaylistMenu(e, pl)"
+          />
+        </div>
+      </section>
+
+      <!-- Shelf 3: 2-Column Apple Music Quick-Pick Track Grid -->
+      <section v-if="currentShelfTracks.length" class="am-section">
+        <div class="am-section-head">
+          <div class="am-shelf-left">
+            <h2 class="am-section-title">精选单曲</h2>
             <UiTabs
+              v-if="trackShelfTabs.length > 1"
               :model-value="activeTrackShelf"
               :options="trackShelfTabs"
-              @update:model-value="(v) => (activeTrackShelf = v as any)"
+              size="sm"
+              @update:model-value="
+                (v) => {
+                  activeTrackShelf = v as any
+                  showAllTracks = false
+                }
+              "
             />
             <div v-if="activeTrackShelf === 'new'" class="am-area-pills">
               <button
@@ -673,144 +828,69 @@ onMounted(async () => {
             </div>
           </div>
 
-          <div class="am-shelf-head-right">
+          <div class="am-shelf-right">
             <UiButton
-              v-if="activeTrackShelf === 'radar'"
+              v-if="currentShelfTracks.length > 12"
               variant="ghost"
               size="sm"
-              pill
-              :loading="refreshingRadar"
-              @click="handleRefreshRadar"
+              @click="showAllTracks = !showAllTracks"
             >
-              <RefreshCw v-if="!refreshingRadar" :size="13" />
-              <span>换一批</span>
+              <span>{{ showAllTracks ? '收起' : `展开全部 ${currentShelfTracks.length} 首` }}</span>
+              <ChevronUp v-if="showAllTracks" :size="14" />
+              <ChevronDown v-else :size="14" />
             </UiButton>
             <UiButton
-              v-if="currentShelfTracks.length"
               variant="secondary"
               size="sm"
               pill
-              @click="handlePlayShelf()"
+              @click="playTrackList(currentShelfTracks)"
             >
-              <Play :size="13" />
+              <Play :size="12.5" fill="currentColor" />
               <span>播放全部</span>
             </UiButton>
           </div>
         </div>
 
-        <div v-if="visibleTracks.length" class="am-album-tracklist">
-          <TrackRow
-            v-for="(track, idx) in visibleTracks"
-            :key="track.id"
-            :track="track"
-            :index="idx"
-            @play="handlePlayShelf(track)"
-            @open-artist="() => handleExploreArtist(track)"
-            @open-album="() => handleExploreAlbum(track)"
-            @contextmenu="(ev) => openTrackContextMenu(ev, track)"
-          />
-        </div>
-
-        <div v-if="currentShelfTracks.length > 12" class="am-show-more-row">
-          <UiButton variant="ghost" size="sm" pill @click="showAllTracks = !showAllTracks">
-            <component :is="showAllTracks ? ChevronUp : ChevronDown" :size="14" />
-            <span>{{ showAllTracks ? '收起曲目' : `展开全部 ${currentShelfTracks.length} 首` }}</span>
-          </UiButton>
-        </div>
-      </section>
-
-      <!-- Recommended Playlists Grid -->
-      <section v-if="state?.playlists?.length" class="am-section">
-        <div class="am-section-head">
-          <h2 class="am-section-title">为你精选歌单</h2>
-        </div>
-        <div class="am-card-grid">
-          <ArtworkCard
-            v-for="pl in state.playlists"
-            :key="pl.id"
-            :title="pl.title"
-            :subtitle="pl.subtitle"
-            :artwork-url="pl.artworkUrl"
-            :badge="pl.trackCount ? `${pl.trackCount} 首` : undefined"
-            :separate-play-action="true"
-            :show-menu-button="true"
-            @prefetch="handlePrefetchPlaylist(pl)"
-            @open="handleOpenPlaylist(pl)"
-            @play="handlePlayPlaylist(pl)"
-            @contextmenu="(ev) => openPlaylistContextMenu(ev, pl)"
-          />
-        </div>
-      </section>
-
-      <!-- Hot Search Keywords -->
-      <section v-if="state?.hotKeywords?.length" class="am-section">
-        <div class="am-section-head">
-          <h2 class="am-section-title">酷狗热搜风向</h2>
-        </div>
-        <div class="am-hot-pills">
-          <span
-            v-for="(item, idx) in state.hotKeywords.slice(0, 16)"
-            :key="item.keyword"
-            class="am-hot-chip"
-          >
-            <em class="am-hot-rank" :class="{ top: idx < 3 }">{{ idx + 1 }}</em>
-            <span>{{ item.keyword }}</span>
-          </span>
-        </div>
+        <Transition name="am-fade-slide" mode="out-in">
+          <div :key="`${activeTrackShelf}-${state?.newSongsAreaId ?? 0}`" class="am-tracks-two-col">
+            <TrackRow
+              v-for="(track, idx) in visibleTracks"
+              :key="track.id"
+              :track="track"
+              :index="idx"
+              @play="(t) => playTrackList(currentShelfTracks, t)"
+              @open-artist="(id, name) => jumpToArtist(id, name, track.artworkUrl)"
+              @open-album="jumpToAlbum"
+              @contextmenu="(e, t) => openTrackMenu(e, t, currentShelfTracks)"
+            />
+          </div>
+        </Transition>
       </section>
     </div>
 
     <UiContextMenu
-      :open="ctxMenuOpen"
-      :x="ctxMenuX"
-      :y="ctxMenuY"
-      :header="ctxMenuHeader"
-      :items="ctxMenuItems"
-      @close="ctxMenuOpen = false"
+      :open="ctxMenu.open"
+      :x="ctxMenu.x"
+      :y="ctxMenu.y"
+      :header="ctxMenu.header"
+      :items="ctxMenu.items"
+      @close="closeCtxMenu"
       @select="handleCtxMenuSelect"
     />
   </div>
 </template>
 
 <style scoped>
-.am-discover-header {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-  margin-bottom: 18px;
-}
-
-.am-hero-title {
-  margin: 0;
-  font-size: 26px;
-  font-weight: 720;
-  letter-spacing: -0.02em;
-  color: var(--am-fg);
-}
-
-.am-hero-sub {
-  margin: 4px 0 0;
-  font-size: 13px;
-  color: var(--am-fg-secondary);
-}
-
-.am-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .am-expired-strip {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
   padding: 12px 16px;
-  margin-bottom: 16px;
   border-radius: 14px;
-  border: 1px solid color-mix(in srgb, var(--am-gold) 35%, transparent);
+  border: 1px solid color-mix(in srgb, var(--am-gold) 36%, var(--am-border));
   background: var(--am-gold-soft);
 }
 
@@ -822,7 +902,8 @@ onMounted(async () => {
 }
 
 .am-expired-copy strong {
-  font-size: 13px;
+  font-size: 13.5px;
+  font-weight: 650;
   color: var(--am-fg);
 }
 
@@ -831,232 +912,291 @@ onMounted(async () => {
   color: var(--am-fg-secondary);
 }
 
-.am-radio-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 11px 16px;
-  margin-bottom: 16px;
-  border-radius: 14px;
-  border: 1px solid color-mix(in srgb, var(--am-accent) 30%, transparent);
-  background: var(--am-accent-soft);
-}
-
-.am-radio-banner-left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.am-radio-banner-left strong {
-  display: block;
-  font-size: 13px;
-  color: var(--am-fg);
-}
-
-.am-radio-banner-left span {
-  font-size: 12px;
-  color: var(--am-fg-secondary);
-}
-
-.am-radio-pulse {
-  width: 9px;
-  height: 9px;
-  border-radius: 999px;
-  background: var(--am-accent);
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--am-accent) 24%, transparent);
-  flex-shrink: 0;
-}
-
-.am-hero-bento {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-  margin-bottom: 24px;
-}
-
-@media (max-width: 820px) {
-  .am-hero-bento {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.am-bento-card {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 20px 22px;
-  border-radius: 18px;
-  border: 1px solid var(--am-border);
-  background: var(--am-surface-solid);
-  overflow: hidden;
-  min-width: 0;
-}
-
-.am-bento-daily {
-  cursor: pointer;
-  transition: transform 0.2s ease, border-color 0.2s ease;
-}
-
-.am-bento-daily:hover {
-  transform: translateY(-2px);
-  border-color: color-mix(in srgb, var(--am-accent) 36%, var(--am-border));
-}
-
-.am-bento-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-  flex: 1;
-}
-
-.am-bento-eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  font-weight: 650;
-  letter-spacing: 0.05em;
-  color: var(--am-accent);
-}
-
-.am-bento-heading {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 700;
-  color: var(--am-fg);
-}
-
-.am-bento-desc {
-  margin: 0;
-  font-size: 12.5px;
-  line-height: 1.45;
-  color: var(--am-fg-secondary);
-}
-
-.am-bento-btns {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.am-collage-grid {
-  display: grid;
-  grid-template-columns: repeat(2, 56px);
-  grid-template-rows: repeat(2, 56px);
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.am-collage-img {
-  width: 56px;
-  height: 56px;
-  border-radius: 10px;
-  object-fit: cover;
-  box-shadow: var(--am-cover-shadow);
-}
-
-.am-section {
-  margin-bottom: 26px;
-  min-width: 0;
-}
-
-.am-section-head {
+.am-discover-topbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 
-.am-section-title {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 680;
-  color: var(--am-fg);
-}
-
-.am-shelf-head-left {
+.am-discover-greeting {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 10px;
   flex-wrap: wrap;
 }
 
-.am-shelf-head-right {
+.am-greeting-title {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--am-fg);
+}
+
+.am-skeleton-grid,
+.am-station-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+@media (max-width: 960px) {
+  .am-skeleton-grid,
+  .am-station-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.am-skeleton-station {
+  height: 168px;
+  border-radius: 16px;
+  background: var(--am-muted-surface);
+  animation: pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+/* Apple Music Editorial Station Cards */
+.am-station-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: 170px;
+  padding: 18px 18px 15px;
+  border-radius: 16px;
+  color: #ffffff;
+  overflow: hidden;
+  cursor: pointer;
+  box-shadow: var(--am-cover-shadow);
+  transition:
+    transform 240ms var(--am-spring),
+    box-shadow 240ms var(--am-spring);
+}
+
+.am-station-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 16px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  pointer-events: none;
+}
+
+.am-station-card:hover {
+  transform: translateY(-2.5px);
+  box-shadow: var(--am-cover-shadow-hover);
+}
+
+.am-station-card:active {
+  transform: scale(0.988);
+}
+
+.am-station-card.daily {
+  background: linear-gradient(135deg, #0f766e 0%, #115e59 48%, #134e4a 100%);
+}
+
+.am-station-card.radio {
+  background: linear-gradient(135deg, #be123c 0%, #9f1239 52%, #4c0519 100%);
+}
+
+.am-station-card.radio.live {
+  background: linear-gradient(135deg, #e11d48 0%, #be123c 55%, #881337 100%);
+}
+
+.am-station-card.radar {
+  background: linear-gradient(135deg, #1d4ed8 0%, #1e40af 52%, #172554 100%);
+}
+
+.am-station-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.am-station-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.76);
+}
+
+.am-station-name {
+  margin: 6px 0 4px;
+  font-size: 19px;
+  font-weight: 730;
+  letter-spacing: -0.022em;
+  line-height: 1.25;
+}
+
+.am-station-caption {
+  margin: 0;
+  font-size: 12.2px;
+  line-height: 1.45;
+  color: rgba(255, 255, 255, 0.8);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.am-mosaic {
+  width: 68px;
+  height: 68px;
+  border-radius: 11px;
+  overflow: hidden;
+  flex-shrink: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.32);
+}
+
+.am-mosaic img,
+.am-single-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.am-single-art {
+  width: 68px;
+  height: 68px;
+  border-radius: 11px;
+  overflow: hidden;
+  flex-shrink: 0;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.32);
+}
+
+.am-station-foot {
+  margin-top: 14px;
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
+}
+
+.am-station-meta {
+  font-size: 11.5px;
+  font-weight: 560;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.am-station-chip-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.am-station-chip {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #ffffff;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 580;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    transform 130ms var(--am-spring);
+}
+
+.am-station-chip:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.25);
+}
+
+.am-station-chip:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.am-station-play {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 0;
+  background: rgba(255, 255, 255, 0.24);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    transform 180ms var(--am-spring),
+    background-color 160ms ease;
+}
+
+.am-station-card:hover .am-station-play {
+  background: rgba(255, 255, 255, 0.34);
+  transform: scale(1.06);
+}
+
+.am-shelf-left,
+.am-shelf-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .am-area-pills {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex-wrap: wrap;
 }
 
 .am-area-pill {
-  padding: 4px 10px;
+  height: 26px;
+  padding: 0 10px;
   border-radius: 999px;
   border: 1px solid var(--am-border);
   background: transparent;
   color: var(--am-fg-secondary);
-  font-size: 12px;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 560;
   cursor: pointer;
-  transition: all 0.16s ease;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease;
+}
+
+.am-area-pill:hover:not(:disabled):not(.active) {
+  background: var(--am-surface-hover);
+  color: var(--am-fg);
 }
 
 .am-area-pill.active {
   background: var(--am-accent);
   border-color: var(--am-accent);
   color: #ffffff;
-}
-
-.am-show-more-row {
-  display: flex;
-  justify-content: center;
-  margin-top: 10px;
-}
-
-.am-card-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(152px, 1fr));
-  gap: 16px;
-}
-
-.am-hot-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.am-hot-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
-  border-radius: 999px;
-  border: 1px solid var(--am-border);
-  background: var(--am-surface-solid);
-  font-size: 12.5px;
-  color: var(--am-fg);
-}
-
-.am-hot-rank {
-  font-style: normal;
-  font-weight: 700;
-  font-size: 11.5px;
-  color: var(--am-fg-muted);
-}
-
-.am-hot-rank.top {
-  color: var(--am-accent);
 }
 </style>

@@ -437,3 +437,60 @@ export function createFallbackPngDataUrl(): string {
   cachedFallbackPng = 'data:image/png;base64,' + bytesToBase64(total)
   return cachedFallbackPng
 }
+
+/**
+ * Pure-JS DOM-free 8-bit grayscale PNG encoder for `QRCode.create(text).modules`.
+ * Works inside `ceru-js@1` worker sandboxes where `HTMLCanvasElement` / `document` do not exist.
+ */
+export function encodeQrPngFromModules(
+  modules: { size: number; data: ArrayLike<number> },
+  scale = 7,
+  margin = 2,
+): string {
+  const modSize = Math.max(1, Number(modules?.size || 0))
+  if (!modSize || !modules?.data) return createFallbackPngDataUrl()
+  const totalMods = modSize + margin * 2
+  const width = totalMods * scale
+  const height = width
+
+  const ihdr = new Uint8Array(13)
+  const ihdrView = new DataView(ihdr.buffer)
+  ihdrView.setUint32(0, width, false)
+  ihdrView.setUint32(4, height, false)
+  ihdr[8] = 8 // 8-bit grayscale
+  ihdr[9] = 0
+  ihdr[10] = 0
+  ihdr[11] = 0
+  ihdr[12] = 0
+
+  const rowLen = 1 + width
+  const rawScanlines = new Uint8Array(height * rowLen)
+  rawScanlines.fill(0xff)
+
+  for (let y = 0; y < height; y++) {
+    const rowStart = y * rowLen
+    rawScanlines[rowStart] = 0 // PNG filter type 0 (None)
+    const modR = Math.floor(y / scale) - margin
+    if (modR < 0 || modR >= modSize) continue
+    for (let modC = 0; modC < modSize; modC++) {
+      if (modules.data[modR * modSize + modC]) {
+        const pxStart = rowStart + 1 + (modC + margin) * scale
+        rawScanlines.fill(0x11, pxStart, pxStart + scale)
+      }
+    }
+  }
+
+  const idatData = zlibSync(rawScanlines, { level: 6 })
+  const signature = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  const cIhdr = pngChunk('IHDR', ihdr)
+  const cIdat = pngChunk('IDAT', idatData)
+  const cIend = pngChunk('IEND', new Uint8Array(0))
+  const total = new Uint8Array(signature.length + cIhdr.length + cIdat.length + cIend.length)
+  let offset = 0
+  for (const part of [signature, cIhdr, cIdat, cIend]) {
+    total.set(part, offset)
+    offset += part.length
+  }
+  return 'data:image/png;base64,' + bytesToBase64(total)
+}
+

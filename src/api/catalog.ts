@@ -547,7 +547,6 @@ export class KugouCatalogApi {
         .catch(() => null),
       this.client
         .request<any>({
-          baseURL: KG_OPENAPI_BASE,
           path: '/kmr/v1/audio_group/author',
           method: 'POST',
           router: 'openapi.kugou.com',
@@ -599,9 +598,43 @@ export class KugouCatalogApi {
       : Array.isArray(audiosRes?.data?.songs)
         ? audiosRes.data.songs
         : []
-    const topTracks = rawSongs
+    let topTracks = rawSongs
       .map((r: any) => normalizeKgSong(r))
       .filter((x: NormalizedTrackInfo | null): x is NormalizedTrackInfo => Boolean(x))
+
+    if (topTracks.length === 0 && artist.name && !/^歌手 \d+$/.test(artist.name)) {
+      const fallbackSearch = await this.client
+        .request<any>({
+          path: '/v2/search/song',
+          method: 'GET',
+          router: 'complexsearch.kugou.com',
+          params: {
+            keyword: artist.name,
+            page: 1,
+            pagesize: songLimit,
+            platform: 'AndroidFilter',
+            iscorrection: 1,
+            privilegefilter: 0,
+            area_code: 1,
+            dopicfull: 1,
+          },
+          operation,
+        })
+        .catch(() => null)
+      const searched = (Array.isArray(fallbackSearch?.data?.lists) ? fallbackSearch.data.lists : [])
+        .map((r: any) => normalizeKgSong(r))
+        .filter((x: NormalizedTrackInfo | null): x is NormalizedTrackInfo => Boolean(x))
+      const matched = searched.filter((t: NormalizedTrackInfo) =>
+        t.artists.some(
+          (a) =>
+            a.id === artistId ||
+            a.name.toLowerCase().includes(artist.name.toLowerCase()) ||
+            artist.name.toLowerCase().includes(a.name.toLowerCase()),
+        ),
+      )
+      topTracks = matched.length >= 3 ? matched : searched
+    }
+
     await this.enrichMissingTrackCovers(topTracks, operation)
 
     const rawAlbums = Array.isArray(albumsRes?.data)
