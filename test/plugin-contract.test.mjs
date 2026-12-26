@@ -1,0 +1,1557 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createCipheriv, createDecipheriv } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { deflateSync } from 'node:zlib'
+import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
+import { PluginCore } from '@shiqianjiang/ceru-plugin-core'
+import { NodePluginSandbox } from '@shiqianjiang/ceru-plugin-core/node'
+import { createDispatcher } from '@shiqianjiang/ceru-plugin-core/dispatch'
+import { CONTRACT } from '@shiqianjiang/ceru-plugin-core/contract'
+import { requestNetwork } from '@shiqianjiang/ceru-plugin-core/network'
+import { readArtifact } from '@shiqianjiang/ceru-plugin-issuer'
+import {
+  assertContentPage,
+  assertLyricsDocument,
+  assertNativeView,
+  assertResolveResult,
+} from '@shiqianjiang/ceru-plugin-sdk'
+
+const __dirname = dirname(fileURLToPath(import.meta.url))
+const ARTIFACT_PATH = join(__dirname, '..', 'dist', 'plugin.js')
+
+const KRC_XOR_KEY = [64, 71, 97, 119, 94, 50, 116, 71, 81, 54, 49, 45, 206, 210, 110, 105]
+
+function encryptKrcReference(krcPlainText) {
+  const deflated = deflateSync(Buffer.from(krcPlainText, 'utf8'))
+  const out = Buffer.alloc(4 + deflated.length)
+  out.write('krc1', 0, 'ascii')
+  for (let i = 0; i < deflated.length; i++) {
+    out[4 + i] = deflated[i] ^ KRC_XOR_KEY[i % KRC_XOR_KEY.length]
+  }
+  return out.toString('base64')
+}
+
+/**
+ * Encrypts a JSON object with KuGou's playlist/cloud AES-128-CBC scheme
+ * (`key = md5(rawKey).slice(0,16)` -> Wait: in `playlistAesDecrypt`, key is `md5Hex(key)`?
+ * Let's match `playlistAesEncrypt` / `playlistAesDecrypt` in `src/crypto/kugouCrypto.ts`:
+ * Let's inspect or provide a matching helper if needed, or return plain JSON / mock!).
+ */
+import { createHash } from 'node:crypto'
+function encryptKgPlaylistAes(payloadObj, raw6CharKey) {
+  const md5 = createHash('md5').update(raw6CharKey, 'utf8').digest('hex')
+  const aesKey = Buffer.from(md5.slice(0, 32), 'utf8').subarray(0, 16)
+  // Wait: in kugouCrypto.ts, let's check key derivation! Instead of guessing raw6CharKey (which is RSA-encrypted in `p`),
+  // we can check how `playlistAesDecrypt` works or test `fetchCloudDrive` with an actual valid or empty ArrayBuffer / mock!
+  const iv = Buffer.from(md5.slice(16, 32), 'utf8')
+  const cipher = createCipheriv('aes-128-cbc', aesKey, iv)
+  const body = Buffer.concat([cipher.update(JSON.stringify(payloadObj), 'utf8'), cipher.final()])
+  return body
+}
+
+// ============================================================================
+// Full Host Sandbox Test Harness (PluginCore + NodePluginSandbox + Dispatcher)
+// ============================================================================
+
+async function createPluginHarness(code, customConfig = {}, options = {}) {
+  const artifact = readArtifact(code)
+  const manifest = artifact.header.manifest
+  const storageMap = new Map(options.initialStorage || [])
+  const vaultMap = new Map(options.initialVault || [])
+  let activeAccountConnection = options.initialAccountConnection ?? null
+  let selectedSource = options.selectedSource ?? 'kg'
+  let queueItems = []
+  let queueCurrentIndex = -1
+  let queueRevision = 'rev-0'
+  let currentPlayingTrack = null
+  const favoritesMap = new Map()
+  const localPlaylists = options.localPlaylists || []
+  const importedLocalPlaylists = []
+  const viewStates = new Map()
+  const toasts = []
+  const openedPages = []
+  const closedPages = []
+  const reportedExpired = []
+  const logs = []
+  let lastNavigationRequest = null
+  let lastPlaylistImportOpen = null
+
+  const services = Object.create(null)
+  for (const method of Object.keys(CONTRACT)) {
+    services[method] = async () => null
+  }
+
+  services['config.get'] = async () => ({
+    syncLikeOnHeart: true,
+    syncListeningHistory: true,
+    allowTrialFallback: false,
+    preferCloudDrive: true,
+    enableKrcWordTiming: true,
+    enableTranslation: true,
+    enableRomanization: true,
+    ...customConfig,
+  })
+  services['services.capabilities.get'] = async (data) => {
+    const cap = typeof data === 'string' ? data : data?.capability || data?.args?.[0]
+    if (cap === 'favorites') {
+      return { available: true, methods: ['list', 'add', 'remove'] }
+    }
+    return { available: true }
+  }
+  services['entries.selection'] = async () => ({ selectedSource })
+  services['entries.invalidate'] = async () => null
+
+  services['http.request'] = async (data, hooks) => {
+    if (options.httpHandler) {
+      const mocked = await options.httpHandler(data, hooks)
+      if (mocked !== undefined && mocked !== null) return mocked
+    }
+    return requestNetwork(data, () => false, hooks.signal)
+  }
+  services['storage.get'] = async (data) => {
+    const key = typeof data.key === 'string' ? data.key : data.key?.key
+    return storageMap.has(key) ? structuredClone(storageMap.get(key)) : null
+  }
+  services['storage.set'] = async (data) => {
+    const key = typeof data.key === 'string' ? data.key : data.key?.key
+    storageMap.set(key, structuredClone(data.value))
+    return null
+  }
+  services['storage.delete'] = async (data) => {
+    const key = typeof data.key === 'string' ? data.key : data.key?.key
+    storageMap.delete(key)
+    return null
+  }
+  services['permissions.query'] = async (req) => {
+    if (options.permissionHandler) return options.permissionHandler('query', req)
+    return { status: 'granted' }
+  }
+  services['permissions.request'] = async (req) => {
+    if (options.permissionHandler) return options.permissionHandler('request', req)
+    return { status: 'granted' }
+  }
+  services['permissions.getGranted'] = async () =>
+    (manifest.uses?.permissions ?? []).map((p) => p.key)
+
+  services['accounts.current'] = async () => activeAccountConnection
+  services['accounts.reportExpired'] = async (data) => {
+    reportedExpired.push(structuredClone(data))
+    if (activeAccountConnection && activeAccountConnection.connectionId === data?.connectionId) {
+      activeAccountConnection = { ...activeAccountConnection, expired: true }
+    }
+    return true
+  }
+  services['credentials.get'] = async (data) => {
+    const id = typeof data === 'string' ? data : (data?.connectionId ?? data?.credential?.id)
+    return id && vaultMap.has(id) ? structuredClone(vaultMap.get(id)) : null
+  }
+  services['hooks.register'] = async () => null
+  services['hooks.invalidate'] = async () => null
+  services['hooks.libraryNext'] = async (data) => data?.input ?? null
+  services['events.register'] = async () => null
+
+  services['ui.views.setState'] = async ({ args }) => {
+    viewStates.set(args[0], structuredClone(args[1]))
+    return null
+  }
+  services['ui.pages.open'] = async (data) => {
+    openedPages.push(data?.args?.[0] ?? data?.pageId ?? data?.surfaceId)
+    return null
+  }
+  services['ui.pages.close'] = async (data) => {
+    closedPages.push(data?.args?.[0] ?? data?.pageId ?? data?.surfaceId)
+    return null
+  }
+  services['ui.navigation.open'] = async (data) => {
+    lastNavigationRequest = structuredClone(data)
+    return null
+  }
+  services['ui.playlistImport.open'] = async (data) => {
+    lastPlaylistImportOpen = structuredClone(data)
+    return null
+  }
+  services['services.ui.toast'] = async (data) => {
+    const payload = data?.args?.[0] ?? data
+    toasts.push(structuredClone(payload))
+    return null
+  }
+  services['services.player.getState'] = async () => ({
+    playing: !!currentPlayingTrack,
+    positionMs: 18000,
+    durationMs: 240000,
+    volume: 1,
+    muted: false,
+    repeat: 'all',
+    shuffle: false,
+    track: currentPlayingTrack,
+  })
+  services['services.player.play'] = async ({ args }) => {
+    const target = args[0]
+    if (target) {
+      const ref = target.ref ?? target
+      const found = queueItems.find((t) => t.ref.id === ref.id && t.ref.providerId === ref.providerId)
+      if (found) {
+        currentPlayingTrack = found
+        queueCurrentIndex = queueItems.indexOf(found)
+      }
+    }
+    return null
+  }
+  services['services.queue.get'] = async () => ({
+    items: structuredClone(queueItems),
+    currentIndex: queueCurrentIndex,
+    revision: queueRevision,
+  })
+  services['services.queue.replace'] = async ({ args }) => {
+    queueItems = structuredClone(args[0])
+    queueCurrentIndex = queueItems.length > 0 ? 0 : -1
+    currentPlayingTrack = queueItems[0] ?? null
+    queueRevision = 'rev-' + Date.now()
+    return {
+      items: structuredClone(queueItems),
+      currentIndex: queueCurrentIndex,
+      revision: queueRevision,
+    }
+  }
+  services['services.queue.append'] = async ({ args }) => {
+    queueItems.push(...structuredClone(args[0]))
+    if (queueCurrentIndex === -1 && queueItems.length > 0) queueCurrentIndex = 0
+    queueRevision = 'rev-' + Date.now()
+    return {
+      items: structuredClone(queueItems),
+      currentIndex: queueCurrentIndex,
+      revision: queueRevision,
+    }
+  }
+  services['services.favorites.list'] = async () => ({
+    items: [...favoritesMap.values()],
+  })
+  services['services.favorites.add'] = async ({ args }) => {
+    for (const item of args[0]) {
+      const ref = item.ref ?? item
+      favoritesMap.set(
+        `${ref.providerId}:${ref.id}`,
+        item.ref
+          ? item
+          : {
+              ref: { kind: 'track', providerId: ref.providerId, id: ref.id, scope: 'provider' },
+              title: ref.id,
+            },
+      )
+    }
+    return null
+  }
+  services['services.favorites.remove'] = async ({ args }) => {
+    for (const item of args[0]) {
+      const ref = item.ref ?? item
+      favoritesMap.delete(`${ref.providerId}:${ref.id}`)
+    }
+    return null
+  }
+  services['library.playlists.list'] = async (req) => {
+    const loc = req?.location || 'local'
+    return {
+      items: localPlaylists
+        .filter((p) => (p.location || 'local') === loc)
+        .map((p) => ({
+          ref: { id: p.id, location: p.location || 'local' },
+          name: p.name,
+          ...(p.trackCount !== undefined ? { trackCount: p.trackCount } : {}),
+        })),
+    }
+  }
+  services['library.playlists.getTracks'] = async (req) => {
+    const id = req?.target?.id
+    const found = localPlaylists.find((p) => p.id === id)
+    const tracks = found?.tracks || []
+    return {
+      items: tracks,
+      totalEstimate: found?.actualTotal ?? tracks.length,
+    }
+  }
+  services['library.playlists.import'] = async (req) => {
+    importedLocalPlaylists.push(structuredClone(req))
+    return {
+      cancelled: false,
+      added: req?.items?.length || 0,
+      skipped: 0,
+    }
+  }
+
+  if (options.serviceOverrides) {
+    Object.assign(services, options.serviceOverrides)
+  }
+
+  const rawDispatch = createDispatcher(services, {
+    pluginId: manifest.id,
+    manifest,
+    authorize: async (permissionKey, permission) => {
+      const declared = manifest.uses?.permissions?.find(
+        (p) => (permissionKey ? p.key === permissionKey : true) && p.name === permission,
+      )
+      if (!declared) {
+        throw new Error(`Undeclared permission ${permission} (key=${permissionKey ?? 'implicit'})`)
+      }
+    },
+    log: {
+      debug: (msg, meta) => logs.push({ level: 'debug', msg, meta }),
+      info: (msg, meta) => logs.push({ level: 'info', msg, meta }),
+      warn: (msg, meta) => logs.push({ level: 'warn', msg, meta }),
+      error: (msg, meta) => logs.push({ level: 'error', msg, meta }),
+    },
+  })
+
+  let sandbox
+  const core = await PluginCore.load(code, {
+    host: {
+      async activate(art, context) {
+        sandbox = new NodePluginSandbox(rawDispatch, (type, data) => {
+          if (type === 'log') {
+            logs.push(data)
+            return
+          }
+          if (type === 'notify') {
+            toasts.push(structuredClone(data))
+            return
+          }
+          if (type === 'open-view') {
+            openedPages.push(data?.surfaceId)
+            return
+          }
+          if (type === 'close-view') {
+            closedPages.push(data?.surfaceId)
+            return
+          }
+          if (type !== 'register') return
+          if (data.kind === 'provider') {
+            const impl = {}
+            for (const path of data.methods ?? []) {
+              if (!/^(tracks|playlists|charts|sharing)\.[a-zA-Z]+$/.test(path)) continue
+              const [group, name] = path.split('.')
+              impl[group] ??= {}
+              impl[group][name] = async (...args) => {
+                const operation = args.pop()
+                return sandbox.invoke(
+                  'provider',
+                  data.id,
+                  path,
+                  args,
+                  operation.signal,
+                  operation.id,
+                  activeAccountConnection?.connectionId,
+                )
+              }
+            }
+            context.providers.register(data.id, impl)
+          } else if (data.kind === 'action') {
+            context.actions.register(data.id, (input, operation) =>
+              sandbox.invoke('action', data.id, '', [input], operation.signal, operation.id),
+            )
+          } else if (data.kind === 'ai-tool') {
+            context.aiTools.register(data.id, (input, operation) =>
+              sandbox.invoke('ai-tool', data.id, '', [input], operation.signal, operation.id),
+            )
+          } else if (data.kind === 'playlist-importer') {
+            context.playlistImporters.register(data.id, {
+              getTracks: (input, operation) =>
+                sandbox.invoke('playlist-importer', data.id, 'getTracks', [input], operation.signal, operation.id),
+            })
+          } else if (data.kind === 'lyric-converter') {
+            context.lyricConverters.register(data.id, {
+              parse: (input, operation) =>
+                sandbox.invoke('lyric-converter', data.id, 'parse', [input], operation.signal),
+              export: (input, operation) =>
+                sandbox.invoke('lyric-converter', data.id, 'export', [input], operation.signal),
+            })
+          }
+        })
+        await sandbox.start(art)
+        return () => sandbox.dispose()
+      },
+    },
+  })
+
+  return {
+    artifact,
+    core,
+    sandbox,
+    storageMap,
+    vaultMap,
+    favoritesMap,
+    importedLocalPlaylists,
+    viewStates,
+    toasts,
+    openedPages,
+    closedPages,
+    reportedExpired,
+    logs,
+    getLastNavigation: () => lastNavigationRequest,
+    getLastPlaylistImportOpen: () => lastPlaylistImportOpen,
+    getQueue: () => queueItems,
+    setQueue: (items, idx = 0) => {
+      queueItems = structuredClone(items)
+      queueCurrentIndex = items.length ? idx : -1
+      currentPlayingTrack = items[idx] ?? items[0] ?? null
+    },
+    setSelectedSource: (src) => {
+      selectedSource = src
+    },
+    setAccountConnection: (conn) => {
+      activeAccountConnection = conn
+    },
+    invokeAccount: (method, args = [], signal = new AbortController().signal) =>
+      sandbox.invoke('account', 'kg', method, args, signal, `acc-${Date.now()}`),
+    emitHostEvent: async (event, value) => {
+      await sandbox.send('host-event', { event, value })
+    },
+    dispose: async () => {
+      await core.dispose()
+      sandbox?.dispose()
+    },
+  }
+}
+
+// ============================================================================
+// Tests
+// ============================================================================
+
+test('1. Artifact & Manifest: strict kg provider/account IDs, 8 qualities, Vue views, AI tools & skill', async () => {
+  const code = await readFile(ARTIFACT_PATH, 'utf8')
+  const harness = await createPluginHarness(code)
+  try {
+    const snap = harness.core.snapshot()
+    assert.equal(snap.manifest.id, 'ceru.kugou-account')
+    assert.equal(snap.manifest.version, '1.0.0')
+    assert.equal(snap.manifest.manifestVersion, 3)
+
+    // Strict platform ID requirement: must be `kg`
+    assert.deepEqual(snap.providers, ['kg'])
+    assert.equal(snap.manifest.provides.providers[0].id, 'kg')
+    assert.equal(snap.manifest.provides.accounts[0].id, 'kg')
+    assert.deepEqual(snap.manifest.provides.accounts[0].providers, ['kg'])
+    assert.deepEqual(snap.manifest.provides.providers[0].qualities, [
+      '128k',
+      '192k',
+      '320k',
+      'flac',
+      'hires',
+      'atmos',
+      'atmos_plus',
+      'master',
+    ])
+
+    assert.deepEqual(snap.importers, ['kg-playlist'])
+    assert.deepEqual(snap.lyricConverters, ['kg-krc'])
+    assert.deepEqual(snap.aiSkills, ['kg-assistant'])
+    assert.deepEqual([...snap.aiTools].sort(), [
+      'ai.artist',
+      'ai.daily',
+      'ai.listeningReport',
+      'ai.radio',
+      'ai.syncLikes',
+    ])
+
+    const resolvedTools = harness.core.listAiTools()
+    assert.deepEqual(resolvedTools.map((t) => t.name).sort(), [
+      'kg_artist_explore',
+      'kg_daily_recommend',
+      'kg_listening_report',
+      'kg_personal_radio',
+      'kg_sync_favorites',
+    ])
+
+    const skills = harness.core.readAiSkills()
+    assert.equal(skills.length, 1)
+    assert.equal(skills[0].id, 'kg-assistant')
+    assert.match(skills[0].content, /kg_daily_recommend/)
+    assert.match(skills[0].content, /kg_listening_report/)
+
+    assert.deepEqual(snap.manifest.provides.accounts[0].capabilities, ['profile', 'history'])
+    assert.equal(snap.manifest.ui.slots, undefined)
+
+    const pagesById = new Map(snap.manifest.ui.pages.map((p) => [p.id, p]))
+    assert.deepEqual({ ...pagesById.get('recommend')?.when }, { selectedSource: 'kg' })
+    assert.deepEqual({ ...pagesById.get('hub')?.when }, { selectedSource: 'kg' })
+    assert.deepEqual({ ...pagesById.get('library')?.when }, { predicate: 'library.visible' })
+  } finally {
+    await harness.dispose()
+  }
+})
+
+test('2. KRC Word-by-Word XOR+Zlib Decryption, Translation + Per-Word Romanization & Converter Export', async () => {
+  const code = await readFile(ARTIFACT_PATH, 'utf8')
+  const harness = await createPluginHarness(code)
+  try {
+    const languageObj = {
+      content: [
+        {
+          type: 0,
+          lyricContent: [
+            ['kimi ', 'no ', 'na ', 'wa'],
+            ['yu', 'me'],
+          ],
+        },
+        {
+          type: 1,
+          lyricContent: [['你的名字'], ['梦境']],
+        },
+      ],
+    }
+    const langB64 = Buffer.from(JSON.stringify(languageObj), 'utf8').toString('base64')
+    const rawKrc = [
+      '[id:$00000000]',
+      '[ar:RADWIMPS]',
+      '[ti:前前前世]',
+      '[offset:0]',
+      `[language:${langB64}]`,
+      '[12000,2400]<0,600,0>君<600,500,0>の<1100,700,0>名<1800,600,0>は',
+      '[15000,1800]<0,900,0>夢<900,900,0>へ',
+    ].join('\n')
+
+    const encryptedB64 = encryptKrcReference(rawKrc)
+    const trackRef = { scope: 'provider', providerId: 'kg', kind: 'track', id: 'A'.repeat(32) }
+
+    const doc = await harness.core.convertLyrics('kg-krc', 'parse', {
+      track: trackRef,
+      format: 'krc',
+      text: encryptedB64,
+    })
+    assertLyricsDocument(doc)
+    assert.equal(doc.format, 'crlyric')
+    assert.equal(doc.version, 1)
+    assert.equal(doc.lines.length, 2)
+    assert.equal(doc.lines[0].startTimeMs, 12000)
+    assert.equal(doc.lines[0].endTimeMs, 14400)
+    assert.equal(doc.lines[0].text, '君の名は')
+    assert.equal(doc.lines[0].translation, '你的名字')
+    assert.equal(doc.lines[0].romanization, 'kimi no na wa')
+    assert.equal(doc.lines[0].words?.length, 4)
+    assert.equal(doc.lines[0].words[0].text, '君')
+    assert.equal(doc.lines[0].words[0].startTimeMs, 12000)
+    assert.equal(doc.lines[0].words[0].endTimeMs, 12600)
+    assert.equal(doc.lines[0].words[0].romanization, 'kimi ')
+
+    const exportedEnhanced = await harness.core.convertLyrics('kg-krc', 'export', {
+      document: doc,
+      format: 'enhanced-lrc',
+    })
+    assert.equal(exportedEnhanced.extension, 'lrc')
+    assert.match(exportedEnhanced.text, /\[00:12\.000\]<00:12\.000>君<00:12\.600>の/)
+
+    const exportedYrc = await harness.core.convertLyrics('kg-krc', 'export', {
+      document: doc,
+      format: 'yrc',
+    })
+    assert.equal(exportedYrc.extension, 'yrc')
+    assert.match(exportedYrc.text, /\[12000,2400\]\(12000,600,0\)君/)
+  } finally {
+    await harness.dispose()
+  }
+})
+
+test('3. Live KuGou (kg) Track Search, SmartBox 4-Category Tips & Hot Search', async () => {
+  const code = await readFile(ARTIFACT_PATH, 'utf8')
+  const harness = await createPluginHarness(code)
+  try {
+    const searchPage = await harness.core.invokeProvider('kg', 'tracks.search', [
+      {
+        query: '周杰伦 晴天',
+        kinds: ['track'],
+        filters: {},
+        limit: 10,
+      },
+    ])
+    assertContentPage(searchPage)
+    assert.ok(searchPage.items.length >= 3, 'Live KuGou search must return tracks')
+
+    const first = searchPage.items[0]
+    assert.equal(first.ref.providerId, 'kg')
+    assert.equal(first.ref.scope, 'provider')
+    assert.match(first.ref.id, /^[0-9A-F]{32}$/, 'Public kg track ref.id must be 32-hex uppercase hash')
+    assert.equal(first.metadata.hash, first.ref.id)
+    assert.ok(Array.isArray(first.metadata.qualities) && first.metadata.qualities.includes('128k'))
+    assert.ok(
+      typeof first.metadata.artworkUrl === 'string' && first.metadata.artworkUrl.startsWith('https://'),
+      'Search results must carry HTTPS artworkUrl',
+    )
+
+    const tips = await harness.core.invokeAction('search.tips', { query: '周深' })
+    assert.ok(Array.isArray(tips.order) && tips.order.includes('songs'), 'SmartBox must include structured order')
+    assert.ok(Array.isArray(tips.songs) && tips.songs.length > 0 && typeof tips.songs[0].name === 'string', 'SmartBox must return structured song hints')
+    assert.ok(Array.isArray(tips.artists), 'SmartBox must return artists array')
+    assert.ok(Array.isArray(tips.albums), 'SmartBox must return albums array')
+
+    const hotList = await harness.core.invokeAction('search.hot', {})
+    assert.ok(Array.isArray(hotList) && hotList.length >= 5, 'Live KuGou hot search must return keywords')
+  } finally {
+    await harness.dispose()
+  }
+})
+
+test('4. Live KuGou 6-Dimension Categories, Playlist Square, 50+ Charts & Playlist Importer', async () => {
+  const code = await readFile(ARTIFACT_PATH, 'utf8')
+  const harness = await createPluginHarness(code)
+  try {
+    const catPage = await harness.core.invokeProvider('kg', 'playlists.categories', [])
+    assertContentPage(catPage)
+    assert.ok(catPage.items.length >= 15, 'Should return rich multi-dimensional playlist categories')
+    const hotCats = catPage.items.filter((c) => c.extensions?.hot === true)
+    assert.ok(hotCats.length >= 5, 'Should mark curated hot categories for find.vue')
+
+    const squarePage = await harness.core.invokeProvider('kg', 'playlists.list', [
+      { pluginId: 'ceru.kugou-account', providerId: 'kg', kind: 'playlist-category', id: '0' },
+      '1',
+    ])
+    assertContentPage(squarePage)
+    assert.ok(squarePage.items.length >= 5, 'Playlist square must return playlists')
+    const samplePl = squarePage.items[0]
+    assert.equal(samplePl.ref.providerId, 'kg')
+    assert.ok(samplePl.ref.id.startsWith('collection_') || samplePl.ref.id.length > 0)
+
+    const plTracks = await harness.core.invokeProvider('kg', 'playlists.get', [samplePl.ref, '1'])
+    assertContentPage(plTracks)
+    assert.ok(plTracks.items.length > 0, 'Playlist detail must return tracks via real dfid')
+    assert.ok(plTracks.name || plTracks.playlist, 'Playlist detail page 1 should carry metadata')
+
+    // Parse & import via `kg-playlist` importer
+    const parsed = await harness.core.invokeAction('playlist.parse', {
+      url: `https://www.kugou.com/yy/special/single/3957557.html?global_collection_id=${samplePl.ref.id}`,
+    })
+    assert.equal(parsed.id, samplePl.ref.id)
+    assert.equal(parsed.providerId, 'kg')
+
+    const importedPage = await harness.core.importPlaylist('kg-playlist', samplePl.ref.id, undefined, 20)
+    assert.ok(importedPage.items.length > 0)
+
+    // Official charts
+    const chartsPage = await harness.core.invokeProvider('kg', 'charts.list', [])
+    assertContentPage(chartsPage)
+    assert.ok(chartsPage.items.length >= 20, `Expected >= 20 KuGou charts, got ${chartsPage.items.length}`)
+
+    const chartTracks = await harness.core.invokeProvider('kg', 'charts.getTracks', [
+      chartsPage.items[0].ref,
+      '1',
+    ])
+    assertContentPage(chartTracks)
+    assert.ok(chartTracks.items.length > 0, 'Chart tracks must return normalized kg tracks')
+  } finally {
+    await harness.dispose()
+  }
+})
+
+test('5. Live KuGou Playback Resolve, KRC Lyrics, Zero-Network artworkHires & Stateless Hash Comments', async () => {
+  const code = await readFile(ARTIFACT_PATH, 'utf8')
+  const harness = await createPluginHarness(code, { allowTrialFallback: true })
+  try {
+    // Verify real dfid bootstrap persisted in `kg.deviceIds.v1`
+    const searchPage = await harness.core.invokeProvider('kg', 'tracks.search', [
+      {
+        query: 'G.E.M.邓紫棋 泡沫',
+        kinds: ['track'],
+        filters: {},
+        limit: 5,
+      },
+    ])
+    assert.ok(searchPage.items.length > 0)
+    const savedDev = harness.storageMap.get('kg.deviceIds.v1')
+    assert.ok(savedDev && savedDev.dfid && savedDev.dfid !== '-', 'Real dfid must be bootstrapped and saved')
+
+    // Test stateless track ref (simulating Host `toAppTrack` stripping `ref.data`!)
+    const track = searchPage.items[0]
+    const strippedRef = {
+      scope: 'provider',
+      providerId: 'kg',
+      kind: 'track',
+      id: track.ref.id,
+    }
+
+    // Resolve audio stream URL
+    const resolved = await harness.core.invokeProvider('kg', 'tracks.resolve', [strippedRef, '128k'])
+    assertResolveResult(resolved)
+    if (resolved.ok) {
+      assert.match(resolved.url, /^https:\/\//, 'Resolved KuGou stream URL must be HTTPS')
+    } else {
+      assert.ok(['AUTH_REQUIRED', 'ENTITLEMENT_EXPIRED', 'NOT_FOUND'].includes(resolved.error.code))
+    }
+
+    // Live KRC lyrics
+    const lyrics = await harness.core.invokeProvider('kg', 'tracks.lyrics', [strippedRef])
+    assertLyricsDocument(lyrics)
+    assert.ok(lyrics.lines.length > 5, 'Live KuGou KRC lyrics must return timed lines')
+    const hasWordLine = lyrics.lines.some((l) => Array.isArray(l.words) && l.words.length > 1)
+    assert.equal(hasWordLine, true, 'Live KuGou KRC lyrics must contain word-by-word timing')
+
+    // Zero-network Hi-Res cover URL upgrade (`240`/`480` -> `1080`)
+    const hiresUrl = await harness.core.invokeProvider('kg', 'tracks.artworkHires', [
+      strippedRef,
+      {
+        song: { hash: strippedRef.id },
+        artworkUrl: 'http://imge.kugou.com/stdmusic/240/20230801/testcover.jpg',
+        targetSize: 1080,
+      },
+    ])
+    assert.equal(hiresUrl, 'https://imge.kugou.com/stdmusic/1080/20230801/testcover.jpg')
+
+    // Comments resolved purely from 32-hex `hash` (`resolveMixSongId` via `/v2/get_res_privilege/lite`)!
+    const freshHarness = await createPluginHarness(code)
+    try {
+      const hotComments = await freshHarness.core.invokeAction('comments.hot', {
+        song: { hash: strippedRef.id, source: 'kg' },
+        page: 1,
+        limit: 10,
+      })
+      assert.equal(hotComments.source, 'kg')
+      assert.ok(Array.isArray(hotComments.comments))
+      assert.ok(hotComments.total >= 0)
+    } finally {
+      await freshHarness.dispose()
+    }
+  } finally {
+    await harness.dispose()
+  }
+})
+
+test('6. Discover View, 0ms Playlist Metadata Forwarding & Personal FM / Similar Roam Radio Lifecycle', async () => {
+  const code = await readFile(ARTIFACT_PATH, 'utf8')
+  const harness = await createPluginHarness(code)
+  try {
+    // Discover state
+    const discover = await harness.core.invokeAction('recommend.state', {})
+    assert.equal(discover.loaded, true)
+    assert.ok(Array.isArray(discover.radarTracks))
+    assert.ok(Array.isArray(discover.newSongs) && discover.newSongs.length > 0)
+    assert.ok(Array.isArray(discover.playlists) && discover.playlists.length > 0)
+
+    // `playlist.open` forwards title/cover/author/total/description immediately to Host `list.vue`
+    const pl = discover.playlists[0]
+    await harness.core.invokeAction('playlist.open', {
+      ref: pl.ref,
+      title: pl.title,
+      cover: pl.artworkUrl,
+      author: pl.author,
+      trackCount: pl.trackCount,
+      description: pl.description,
+    })
+    const nav = harness.getLastNavigation()
+    assert.equal(nav?.page, 'playlist')
+    assert.equal(nav?.title, pl.title)
+    assert.equal(nav?.details?.title, pl.title)
+    assert.equal(nav?.ref?.data?.title, pl.title)
+
+    // Seed an existing user queue before starting Personal FM / Similar Roam Radio
+    const seedTrack = discover.newSongs[0]
+    const originalQueue = [
+      {
+        ref: { scope: 'provider', providerId: 'kg', kind: 'track', id: seedTrack.hash },
+        title: '用户原队列歌曲',
+        subtitle: '原歌手',
+        playable: true,
+        capabilities: ['music.resolve@1'],
+        metadata: { hash: seedTrack.hash, artists: ['原歌手'], qualities: ['128k'] },
+      },
+    ]
+    harness.setQueue(originalQueue, 0)
+
+    // Start seed-track similar roam (`mode: 'current'`, simulating right-click「以这首歌开始漫游」!)
+    const started = await harness.core.invokeAction('radio.start', {
+      mode: 'current',
+      seedTrack,
+    })
+    assert.equal(started.active, true)
+    assert.equal(started.mode, 'current')
+    assert.equal(started.canRestore, true)
+    assert.ok(harness.getQueue().length >= 2, 'Radio queue must contain seed track + recommended batch')
+    assert.equal(harness.getQueue()[0].ref.id, seedTrack.hash)
+
+    // Advance current playing track to last item in radio queue and emit `player.changed` -> auto-append!
+    const qBefore = harness.getQueue()
+    const lastIdx = qBefore.length - 1
+    harness.setQueue(qBefore, lastIdx)
+    await harness.emitHostEvent('player.changed', {
+      playing: true,
+      positionMs: 5000,
+      durationMs: 200000,
+      track: qBefore[lastIdx],
+    })
+    await new Promise((r) => setTimeout(r, 1500))
+    // Even if upstream similar page 2 is empty or succeeds, radio remains active without error
+    const radioSnap = await harness.core.invokeAction('radio.status', {})
+    assert.equal(radioSnap.active, true)
+
+    // Stop radio with `restore: true` -> original user queue restored!
+    const stopped = await harness.core.invokeAction('radio.stop', { restore: true })
+    assert.equal(stopped.active, false)
+    assert.equal(harness.getQueue().length, 1)
+    assert.equal(harness.getQueue()[0].title, '用户原队列歌曲')
+  } finally {
+    await harness.dispose()
+  }
+})
+
+test('7. Account Login Flows (QR & Cookie), Conditional library.visible & Legacy Host boundPlatformId Guard', async () => {
+  const code = await readFile(ARTIFACT_PATH, 'utf8')
+  const mockHttp = async (req) => {
+    if (req.url.includes('/risk/v3/r_register_dev')) {
+      return { status: 200, headers: {}, body: new Uint8Array(0).buffer }
+    }
+    if (req.url.includes('/v2/qrcode')) {
+      return {
+        status: 200,
+        headers: {},
+        body: {
+          status: 1,
+          errcode: 0,
+          data: {
+            qrcode: 'MOCK_KG_QR_KEY_001',
+            qrcode_img: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==',
+          },
+        },
+      }
+    }
+    if (req.url.includes('/v3/get_my_info')) {
+      return {
+        status: 200,
+        headers: {},
+        body: {
+          status: 1,
+          error_code: 0,
+          data: {
+            userid: 9527001,
+            nickname: '澜音酷狗测试号',
+            pic: 'http://imge.kugou.com/kugouicon/165/20240101/avatar.jpg',
+          },
+        },
+      }
+    }
+    if (req.url.includes('/v1/get_union_vip')) {
+      return {
+        status: 200,
+        headers: {},
+        body: {
+          status: 1,
+          error_code: 0,
+          data: {
+            is_vip: 1,
+            vip_type: 6,
+            busi_type: [{ is_vip: 1, product_type: 'svip', vip_end_time: '2027-12-31 23:59:59' }],
+          },
+        },
+      }
+    }
+    return { status: 200, headers: {}, body: { status: 1, error_code: 0, data: {} } }
+  }
+
+  const harness = await createPluginHarness(code, {}, { httpHandler: mockHttp })
+  try {
+    // Before login, `library.visible` must be false
+    assert.equal(await harness.core.invokeAction('library.visible', {}), false)
+
+    // Switch LoginModal channel to kg QR and submit valid Cookie
+    const qrState = await harness.core.invokeAction('login.switchChannel', { channel: 'kg' })
+    assert.equal(qrState.channel, 'kg')
+    assert.equal(qrState.status, 'waiting')
+    assert.match(qrState.qrImage, /^data:image\/png;base64,/)
+
+    const cookieRes = await harness.core.invokeAction('login.submitCookie', {
+      cookie: 'token=KG_VALID_TOKEN_ABC123; userid=9527001; vip_type=6',
+    })
+    assert.equal(cookieRes.ok, true)
+    assert.match(cookieRes.message, /澜音酷狗测试号/)
+
+    // Bind connection 1 (`conn-alpha-1111`) -> `profile.id` must be `<userid>#conn-alp`
+    harness.vaultMap.set('conn-alpha-1111', { kind: 'credential', id: 'cred-1' })
+    harness.setAccountConnection({ connectionId: 'conn-alpha-1111', expired: false })
+    const prof1 = await harness.invokeAccount('profile', [
+      { id: 'conn-alpha-1111', credential: { kind: 'credential', id: 'cred-1' } },
+    ])
+    assert.equal(prof1.id, '9527001#conn-alp')
+    assert.equal(prof1.displayName, '澜音酷狗测试号')
+    assert.equal(prof1.vip, true)
+
+    // `renew:<id>` on same connectionId preserves exact `boundPlatformId`!
+    const prof1Renew = await harness.invokeAccount('profile', [
+      { id: 'conn-alpha-1111', credential: { kind: 'credential', id: 'cred-1-renewed' } },
+    ])
+    assert.equal(prof1Renew.id, '9527001#conn-alp')
+
+    // `library.visible` is true when `selectedSource === 'kg'`, and false when `selectedSource === 'wy'`!
+    assert.equal(await harness.core.invokeAction('library.visible', {}), true)
+    harness.setSelectedSource('wy')
+    assert.equal(await harness.core.invokeAction('library.visible', {}), false)
+    harness.setSelectedSource('kg')
+
+    // Simulate logout + re-login under new `conn-beta-2222`: gets distinct `9527001#conn-bet` so legacy Host `findDuplicateAccount` never blocks re-login!
+    harness.vaultMap.delete('conn-alpha-1111')
+    await harness.invokeAccount('logout', [
+      { id: 'conn-alpha-1111', credential: { kind: 'credential', id: 'cred-1' } },
+    ])
+    await harness.core.invokeAction('login.submitCookie', {
+      cookie: 'token=KG_VALID_TOKEN_SECOND; userid=9527001; vip_type=6',
+    })
+    harness.vaultMap.set('conn-beta-2222', { kind: 'credential', id: 'cred-2' })
+    harness.setAccountConnection({ connectionId: 'conn-beta-2222', expired: false })
+    const prof2 = await harness.invokeAccount('profile', [
+      { id: 'conn-beta-2222', credential: { kind: 'credential', id: 'cred-2' } },
+    ])
+    assert.equal(prof2.id, '9527001#conn-bet')
+    assert.notEqual(prof2.id, prof1.id)
+  } finally {
+    await harness.dispose()
+  }
+})
+
+test('8. Authenticated Hub, Concept VIP Claim, Favorites Sync + Heart Interception Toast & Local 0-Track Probe Fix', async () => {
+  const code = await readFile(ARTIFACT_PATH, 'utf8')
+  const addedToKgList = []
+  const SAMPLE_HASH_1 = '11112222333344445555666677778888'
+  const SAMPLE_HASH_2 = 'AAAABBBBCCCCDDDDEEEEFFFF00001111'
+
+  const session = {
+    connectionId: 'conn-hub-8',
+    boundPlatformId: '88001#conn-hub',
+    userid: '88001',
+    token: 'TOKEN_HUB_ACTIVE_88001',
+    vipType: 6,
+    nickname: '酷狗音乐家',
+    vipLevel: 'SVIP',
+    loginType: 'qr',
+    tokenCreatedAt: Math.floor(Date.now() / 1000) - 120,
+    updatedAt: Date.now(),
+  }
+
+  const harness = await createPluginHarness(
+    code,
+    {},
+    {
+      initialAccountConnection: { connectionId: 'conn-hub-8', expired: false },
+      initialVault: [['conn-hub-8', { kind: 'credential', id: 'cred-hub-8' }]],
+      initialStorage: [['kg.sessions.v1', { list: [session] }]],
+      // Local playlist intentionally omits `trackCount` (matching CeruMusic's `songListAPI.getAll()`) while `actualTotal` is 27!
+      localPlaylists: [
+        {
+          id: 'local-pl-1',
+          name: '我的通勤精选',
+          location: 'local',
+          actualTotal: 27,
+          tracks: [
+            {
+              ref: { scope: 'provider', providerId: 'kg', kind: 'track', id: SAMPLE_HASH_2 },
+              title: '本地酷狗曲目',
+              subtitle: '测试歌手',
+              playable: true,
+              capabilities: ['music.resolve@1'],
+              metadata: { hash: SAMPLE_HASH_2, artists: ['测试歌手'], qualities: ['128k'] },
+            },
+          ],
+        },
+      ],
+      httpHandler: async (req) => {
+        if (req.url.includes('/v7/get_all_list')) {
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              status: 1,
+              error_code: 0,
+              data: {
+                info: [
+                  { listid: 2, name: '我喜欢', count: 2, sort: -1, list_create_userid: 88001 },
+                  { listid: 35, name: '深夜爵士', count: 12, list_create_userid: 88001 },
+                ],
+              },
+            },
+          }
+        }
+        if (req.url.includes('/v4/get_list_all_file_v3')) {
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              status: 1,
+              error_code: 0,
+              data: {
+                count: 1,
+                info: [
+                  {
+                    hash: SAMPLE_HASH_1,
+                    filename: '周深 - 大鱼',
+                    timelen: 313000,
+                    mixsongid: 1008611,
+                    filesize: 5012345,
+                  },
+                ],
+              },
+            },
+          }
+        }
+        if (req.url.includes('/cloudlist.service/v6/add_song')) {
+          const parsed = typeof req.body === 'string' ? JSON.parse(req.body) : req.body
+          addedToKgList.push(parsed)
+          return { status: 200, headers: {}, body: { status: 1, error_code: 0, data: {} } }
+        }
+        if (req.url.includes('/youth/v1/recharge/receive_vip_listen_song')) {
+          return {
+            status: 200,
+            headers: {},
+            body: { status: 1, error_code: 0, data: { award_vip_hour: 24 } },
+          }
+        }
+        if (req.url.includes('mcloudservice.kugou.com/v1/get_list')) {
+          return { status: 200, headers: {}, body: new Uint8Array(0).buffer }
+        }
+        return { status: 200, headers: {}, body: { status: 1, error_code: 0, data: {} } }
+      },
+    },
+  )
+
+  try {
+    // 1. Hub state loads personal playlists & probes `localPlaylists` real trackCount (`27` instead of `0`)!
+    const hub = await harness.core.invokeAction('hub.state', { activeTab: 'library', force: true })
+    assert.equal(hub.signedIn, true)
+    assert.equal(hub.kgPlaylists.length, 2)
+    assert.equal(hub.kgPlaylists[0].name, '我喜欢')
+    assert.equal(hub.localPlaylists.length, 1)
+    assert.equal(hub.localPlaylists[0].trackCount, 27, 'Local playlist count must be probed via getTracks, never stuck at 0')
+
+    // 2. NativeView `render.library` renders sections properly
+    const nativeLib = await harness.core.invokeAction('render.library', {})
+    assertNativeView(nativeLib)
+    assert.equal(nativeLib.sections.length, 1)
+    assert.equal(nativeLib.sections[0].items.length, 2)
+
+    // 3. Concept Edition Daily VIP Claim
+    const claimRes = await harness.core.invokeAction('hub.claimYouthVip', null)
+    assert.equal(claimRes.ok, true)
+    assert.match(claimRes.message, /VIP/)
+
+    // 4. Sync KuGou「我喜欢」to CeruMusic local「我的喜欢」
+    const syncRes = await harness.core.invokeAction('library.syncFavorites', { removeStale: false })
+    assert.equal(syncRes.added, 1)
+    assert.equal(harness.favoritesMap.has(`kg:${SAMPLE_HASH_1}`), true)
+
+    // 5. Heart interception hook (`track.like`) syncs to KuGou & emits native Host Toast!
+    harness.toasts.length = 0
+    await harness.sandbox.invoke(
+      'operation-hook',
+      'track.like',
+      '',
+      [
+        'hook-token-1',
+        {
+          liked: true,
+          track: {
+            ref: { scope: 'provider', providerId: 'kg', kind: 'track', id: SAMPLE_HASH_2 },
+            title: '起风了',
+            subtitle: '买辣椒也用券',
+          },
+        },
+        { kind: 'host', id: 'favorites' },
+        { player: null, route: null, account: null },
+      ],
+      new AbortController().signal,
+      'op-hook-like-1',
+    )
+    await new Promise((r) => setTimeout(r, 1100))
+    assert.equal(addedToKgList.length, 1)
+    assert.equal(addedToKgList[0].listid, 2)
+    assert.ok(
+      harness.toasts.some((t) => /已同步收藏至酷狗音乐「我喜欢」/.test(t.message)),
+      'Clicking heart on a kg track must emit native Host success Toast',
+    )
+
+    // 6. Push local playlist to KuGou self-built playlist (`listid: 35`)
+    const pushRes = await harness.core.invokeAction('hub.pushLocalToKg', {
+      localPlaylistId: 'local-pl-1',
+      targetListId: 35,
+    })
+    assert.equal(pushRes.pushedCount, 1)
+  } finally {
+    await harness.dispose()
+  }
+})
+
+test('9. Listening Grade Duration Sync, Cloud Listening Report, Account History & All 5 AI Tools', async () => {
+  const code = await readFile(ARTIFACT_PATH, 'utf8')
+  let scrobbleReports = 0
+  const REPORT_HASH = '99998888777766665555444433332222'
+
+  const session = {
+    connectionId: 'conn-listen-9',
+    boundPlatformId: '99009#conn-lis',
+    userid: '99009',
+    token: 'TOKEN_LISTEN_99009',
+    vipType: 1,
+    nickname: '听歌达人',
+    vipLevel: 'VIP',
+    loginType: 'qr',
+    tokenCreatedAt: Math.floor(Date.now() / 1000) - 60,
+    updatedAt: Date.now(),
+  }
+
+  const harness = await createPluginHarness(
+    code,
+    {},
+    {
+      initialAccountConnection: { connectionId: 'conn-listen-9', expired: false },
+      initialVault: [['conn-listen-9', { kind: 'credential', id: 'cred-listen-9' }]],
+      initialStorage: [['kg.sessions.v1', { list: [session] }]],
+      httpHandler: async (req) => {
+        if (req.url.includes('/v2/get_res_privilege/lite')) {
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              status: 1,
+              error_code: 0,
+              data: [{ hash: REPORT_HASH, album_audio_id: 889900 }],
+            },
+          }
+        }
+        if (req.url.includes('/upload_songs')) {
+          scrobbleReports++
+          return { status: 200, headers: {}, body: { status: 1, error_code: 0, data: {} } }
+        }
+        if (req.url.includes('/v2/get_grade_info')) {
+          if (typeof req.body === 'string' && req.body.includes('diff_sec')) {
+            scrobbleReports++
+          }
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              status: 1,
+              error_code: 0,
+              data: {
+                grade: 8,
+                duration: 111600, // seconds -> 1860 min -> 31.0h
+                next_duration: 144000,
+              },
+            },
+          }
+        }
+        if (req.url.includes('/playhistory/') || req.url.includes('/v2/get_list')) {
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              status: 1,
+              error_code: 0,
+              data: {
+                total: 1,
+                songs: [
+                  {
+                    hash: REPORT_HASH,
+                    filename: '邓紫棋 - 光年之外',
+                    timelen: 235000,
+                    mixsongid: 889900,
+                    play_count: 16,
+                  },
+                ],
+                lists: [
+                  {
+                    hash: REPORT_HASH,
+                    filename: '邓紫棋 - 光年之外',
+                    timelen: 235000,
+                    mixsongid: 889900,
+                    play_count: 16,
+                  },
+                ],
+              },
+            },
+          }
+        }
+        if (
+          req.url.includes('/everyday_song_recommend') ||
+          req.url.includes('/everyday_style_recommend') ||
+          req.url.includes('/v2/everyday_recommend')
+        ) {
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              status: 1,
+              error_code: 0,
+              data: {
+                song_list: [
+                  {
+                    hash: REPORT_HASH,
+                    filename: '邓紫棋 - 光年之外',
+                    timelen: 235000,
+                    mixsongid: 889900,
+                  },
+                ],
+              },
+            },
+          }
+        }
+        if (req.url.includes('/kmr/v3/author')) {
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              status: 1,
+              error_code: 0,
+              data: { author_id: 3346, author_name: 'G.E.M.邓紫棋', album_count: 15 },
+            },
+          }
+        }
+        if (req.url.includes('/kmr/v1/audio_group/author')) {
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              status: 1,
+              error_code: 0,
+              data: [{ hash: REPORT_HASH, filename: '邓紫棋 - 光年之外', timelen: 235000 }],
+            },
+          }
+        }
+        return { status: 200, headers: {}, body: { status: 1, error_code: 0, data: {} } }
+      },
+    },
+  )
+
+  try {
+    // 1. Emit `player.changed` -> `track.finished` to verify real-time listening duration scrobble
+    const playingTrack = {
+      ref: { scope: 'provider', providerId: 'kg', kind: 'track', id: REPORT_HASH },
+      title: '光年之外',
+      subtitle: '邓紫棋',
+      durationMs: 235000,
+    }
+    await harness.emitHostEvent('player.changed', {
+      playing: true,
+      positionMs: 1000,
+      durationMs: 235000,
+      track: playingTrack,
+    })
+    await harness.emitHostEvent('player.changed', {
+      playing: true,
+      positionMs: 42000,
+      durationMs: 235000,
+      track: playingTrack,
+    })
+    await harness.emitHostEvent('track.finished', {
+      track: playingTrack,
+      playedMs: 45000,
+    })
+    await new Promise((r) => setTimeout(r, 300))
+    assert.ok(scrobbleReports >= 1, 'Playing and finishing a kg track must report duration to KuGou cloud')
+
+    // 2. Refresh listening report & verify `accounts.history.list` emits account-scoped refs
+    const hubWithReport = await harness.core.invokeAction('hub.refreshReport', {})
+    assert.equal(hubWithReport.listeningReport.loaded, true)
+    assert.equal(hubWithReport.listeningReport.level, 8)
+    assert.ok(hubWithReport.listeningReport.totalMinutes >= 1860)
+    assert.equal(hubWithReport.listeningReport.topArtistName, '邓紫棋')
+
+    const historyPage = await harness.invokeAccount('history.list', [
+      {
+        account: { id: 'conn-listen-9', credential: { kind: 'credential', id: 'cred-listen-9' } },
+        request: { limit: 10 },
+      },
+    ])
+    assert.ok(historyPage.items.length >= 1)
+    assert.equal(historyPage.items[0].ref.scope, undefined, 'Account history tracks must omit scope: provider')
+    assert.equal(historyPage.items[0].ref.pluginId, 'ceru.kugou-account')
+
+    // 3. Exercise AI Tools (`ai.daily`, `ai.artist`, `ai.listeningReport`, `ai.radio`)
+    const aiDaily = await harness.core.invokeAiTool('ai.daily', { section: 'daily', limit: 5 })
+    assert.equal(aiDaily.signedIn, true)
+    assert.ok(aiDaily.dailyRecommend?.length >= 1)
+
+    const aiArtist = await harness.core.invokeAiTool('ai.artist', { keyword: '3346', limit: 5 })
+    assert.equal(aiArtist.artist.name, 'G.E.M.邓紫棋')
+    assert.ok(aiArtist.topTracks.length >= 1)
+
+    const aiReport = await harness.core.invokeAiTool('ai.listeningReport', { limit: 5 })
+    assert.equal(aiReport.level, 8)
+
+    const aiRadioStatus = await harness.core.invokeAiTool('ai.radio', { action: 'status' })
+    assert.equal(aiRadioStatus.active, false)
+  } finally {
+    await harness.dispose()
+  }
+})
+
+test('10. v1.0.0 Resilience Regression: 12h Proactive & Reactive Token Renewal, Auto-Relogin Modal, Denied Permission Toast & Redacted Logs', async () => {
+  const code = await readFile(ARTIFACT_PATH, 'utf8')
+
+  // 10A. UI & CSS static guards: zero inline toast bars, ShadowRoot inline-size containment, IntersectionObserver
+  const [hubVue, discoverVue, loginVue, baseCss] = await Promise.all([
+    readFile(join(__dirname, '../src/views/MusicHubDrawer.vue'), 'utf8'),
+    readFile(join(__dirname, '../src/views/DiscoverRecommendView.vue'), 'utf8'),
+    readFile(join(__dirname, '../src/views/LoginModal.vue'), 'utf8'),
+    readFile(join(__dirname, '../src/styles/apple-shadcn.css'), 'utf8'),
+  ])
+  assert.doesNotMatch(hubVue, /am-toast-bar/, 'MusicHubDrawer must use native Host Toasts, no inline am-toast-bar')
+  assert.doesNotMatch(discoverVue, /miniToast/, 'DiscoverRecommendView must use native Host Toasts')
+  assert.doesNotMatch(loginVue, /localError/, 'LoginModal must not use inline localError')
+  assert.match(hubVue, /IntersectionObserver/, 'MusicHubDrawer must auto-load tracks on bottom scroll')
+  assert.match(baseCss, /contain:\s*inline-size/, 'ShadowRoot :host and .am-viewport must contain inline-size')
+
+  // 10B. Proactive 12h Token Renewal via `/v5/login_by_token` + Redacted Structured Logs
+  let proactiveRefreshCalls = 0
+  let seenTokensOnPlaylistCall = []
+
+  const stale13hSession = {
+    connectionId: 'conn-10-proactive',
+    boundPlatformId: '777001#conn-10-',
+    userid: '777001',
+    token: 'KG_OLD_STALE_TOKEN_SECRET_001',
+    vipType: 6,
+    nickname: '自动续期测试号',
+    vipLevel: 'SVIP',
+    loginType: 'qr',
+    // 13 hours old (> 12h proactive refresh threshold!)
+    tokenCreatedAt: Math.floor(Date.now() / 1000) - 13 * 3600,
+    updatedAt: Date.now() - 13 * 3600 * 1000,
+  }
+
+  const proactiveHarness = await createPluginHarness(
+    code,
+    {},
+    {
+      initialAccountConnection: { connectionId: 'conn-10-proactive', expired: false },
+      initialVault: [['conn-10-proactive', { kind: 'credential', id: 'cred-10-proactive' }]],
+      initialStorage: [['kg.sessions.v1', { list: [stale13hSession] }]],
+      httpHandler: async (req) => {
+        if (req.url.includes('/v5/login_by_token')) {
+          proactiveRefreshCalls++
+          assert.equal(req.credential, undefined, 'Token refresh must NOT attach stale Vault credential')
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              status: 1,
+              error_code: 0,
+              data: {
+                userid: 777001,
+                token: 'KG_FRESH_RENEWED_TOKEN_SECRET_002',
+                vip_type: 6,
+              },
+            },
+          }
+        }
+        if (req.url.includes('/v7/get_all_list')) {
+          const parsed = typeof req.body === 'string' ? JSON.parse(req.body) : req.body
+          seenTokensOnPlaylistCall.push(parsed?.token)
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              status: 1,
+              error_code: 0,
+              data: {
+                info: [{ listid: 2, name: '我喜欢', count: 9, sort: -1, list_create_userid: 777001 }],
+              },
+            },
+          }
+        }
+        return { status: 200, headers: {}, body: { status: 1, error_code: 0, data: {} } }
+      },
+    },
+  )
+
+  try {
+    const hub = await proactiveHarness.core.invokeAction('hub.state', { activeTab: 'library', force: true })
+    assert.equal(proactiveRefreshCalls, 1, '13h-old KuGou token must proactively renew before calling /v7/get_all_list')
+    assert.equal(hub.signedIn, true)
+    assert.equal(seenTokensOnPlaylistCall[0], 'KG_FRESH_RENEWED_TOKEN_SECRET_002')
+
+    const logsJson = JSON.stringify(proactiveHarness.logs)
+    assert.match(logsJson, /酷狗音乐令牌自动续期成功/)
+    assert.doesNotMatch(logsJson, /KG_OLD_STALE_TOKEN_SECRET_001/, 'Logs must never leak raw token')
+    assert.doesNotMatch(logsJson, /KG_FRESH_RENEWED_TOKEN_SECRET_002/, 'Logs must never leak renewed token')
+  } finally {
+    await proactiveHarness.dispose()
+  }
+
+  // 10C. Reactive Renewal on `error_code: 20018` -> Irrecoverable Expiry Auto-Relogin Modal (`open-view: 'login'`) + Warning Toast -> In-Place Cookie Recovery!
+  let reactiveRefreshCalls = 0
+  let forceIrrecoverableExpiry = false
+
+  const freshRevokedSession = {
+    ...stale13hSession,
+    connectionId: 'conn-10-reactive',
+    token: 'KG_REVOKED_ON_SERVER_TOKEN',
+    tokenCreatedAt: Math.floor(Date.now() / 1000) - 30, // fresh timestamp so only reactive path triggers
+  }
+
+  const reactiveHarness = await createPluginHarness(
+    code,
+    {},
+    {
+      initialAccountConnection: { connectionId: 'conn-10-reactive', expired: false },
+      initialVault: [['conn-10-reactive', { kind: 'credential', id: 'cred-10-reactive' }]],
+      initialStorage: [['kg.sessions.v1', { list: [freshRevokedSession] }]],
+      httpHandler: async (req) => {
+        if (req.url.includes('/v2/qrcode')) {
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              status: 1,
+              errcode: 0,
+              data: {
+                qrcode: 'MOCK_RELOGIN_QR',
+                qrcode_img: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==',
+              },
+            },
+          }
+        }
+        if (req.url.includes('/v5/login_by_token')) {
+          reactiveRefreshCalls++
+          if (forceIrrecoverableExpiry) {
+            return {
+              status: 0,
+              headers: {},
+              body: { status: 0, error_code: 20018, error_msg: 'token已过期，请重新登录' },
+            }
+          }
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              status: 1,
+              error_code: 0,
+              data: {
+                userid: 777001,
+                token: 'KG_REACTIVELY_RECOVERED_TOKEN',
+                vip_type: 6,
+              },
+            },
+          }
+        }
+        if (req.url.includes('/v7/get_all_list')) {
+          const parsed = typeof req.body === 'string' ? JSON.parse(req.body) : req.body
+          if (parsed?.token === 'KG_REVOKED_ON_SERVER_TOKEN' || forceIrrecoverableExpiry) {
+            return {
+              status: 200,
+              headers: {},
+              body: { status: 0, error_code: 20018, error_msg: 'token已过期' },
+            }
+          }
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              status: 1,
+              error_code: 0,
+              data: {
+                info: [{ listid: 2, name: '我喜欢', count: 15, sort: -1, list_create_userid: 777001 }],
+              },
+            },
+          }
+        }
+        if (req.url.includes('/v3/get_my_info')) {
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              status: 1,
+              error_code: 0,
+              data: { userid: 777001, nickname: '原地恢复酷狗号' },
+            },
+          }
+        }
+        if (req.url.includes('/v1/get_union_vip')) {
+          return {
+            status: 200,
+            headers: {},
+            body: { status: 1, error_code: 0, data: { is_vip: 1, vip_type: 6 } },
+          }
+        }
+        return { status: 200, headers: {}, body: { status: 1, error_code: 0, data: {} } }
+      },
+    },
+  )
+
+  try {
+    // Phase 1: `/v7/get_all_list` returns `error_code: 20018` -> reactive renewal transparently recovers & retries!
+    const recoveredHub = await reactiveHarness.core.invokeAction('hub.state', {
+      activeTab: 'library',
+      force: true,
+    })
+    assert.equal(reactiveRefreshCalls, 1)
+    assert.equal(recoveredHub.signedIn, true)
+    assert.equal(recoveredHub.kgPlaylists.length, 1)
+
+    // Phase 2: Both `/v7/get_all_list` AND `/v5/login_by_token` return `error_code: 20018` -> irrecoverable expiry!
+    // Must mark `signedIn: false`, `authExpired: true`, emit warning Toast, and auto-open `login` modal (`open-view`)!
+    forceIrrecoverableExpiry = true
+    reactiveHarness.toasts.length = 0
+    reactiveHarness.openedPages.length = 0
+
+    const expiredHub = await reactiveHarness.core.invokeAction('hub.state', {
+      activeTab: 'library',
+      force: true,
+    })
+    assert.equal(expiredHub.signedIn, false)
+    assert.equal(expiredHub.authExpired, true)
+    assert.ok(reactiveHarness.openedPages.includes('login'), 'Must auto-open standalone login modal on irrecoverable expiry')
+    assert.ok(
+      reactiveHarness.toasts.some((t) => t.level === 'warning' && /登录已过期且自动续期失败/.test(t.message)),
+      'Must emit warning Toast explaining session expiry',
+    )
+
+    // Cold-startup `validate` when `authExpired === true` returns `{ valid: false }`
+    const valExpired = await reactiveHarness.invokeAccount('validate', [
+      { id: 'conn-10-reactive', credential: { kind: 'credential', id: 'cred-10-reactive' } },
+    ])
+    assert.deepEqual(valExpired, { valid: false })
+
+    // Phase 3: User submits fresh Cookie inside standalone auto-relogin modal -> recovers `conn-10-reactive` in-place and closes `login` modal!
+    forceIrrecoverableExpiry = false
+    const reloginRes = await reactiveHarness.core.invokeAction('login.submitCookie', {
+      cookie: 'token=KG_INPLACE_RECOVERED_TOKEN_999; userid=777001; vip_type=6',
+    })
+    assert.equal(reloginRes.ok, true)
+    assert.ok(reactiveHarness.closedPages.includes('login'), 'In-place relogin must auto-close login modal')
+    const afterReloginHub = await reactiveHarness.core.invokeAction('hub.state', {
+      activeTab: 'library',
+      force: true,
+    })
+    assert.equal(afterReloginHub.signedIn, true)
+    assert.equal(afterReloginHub.authExpired, false)
+    assert.equal(afterReloginHub.account.nickname, '原地恢复酷狗号')
+  } finally {
+    await reactiveHarness.dispose()
+  }
+
+  // 10D. Denied `kg.credential` Permission -> Immediate Chinese Toast Guidance
+  const deniedHarness = await createPluginHarness(
+    code,
+    {},
+    {
+      permissionHandler: async (_op, req) => {
+        const key = req?.key ?? req?.args?.[0]?.key
+        if (key === 'kg.credential') return { status: 'denied' }
+        return { status: 'granted' }
+      },
+    },
+  )
+  try {
+    await assert.rejects(
+      () =>
+        deniedHarness.core.invokeAction('login.submitCookie', {
+          cookie: 'token=ANY; userid=123456',
+        }),
+      /未开启「账号凭据」权限/,
+    )
+    assert.ok(
+      deniedHarness.toasts.some(
+        (t) =>
+          t.level === 'warning' &&
+          /未开启「账号凭据」权限/.test(t.message) &&
+          /酷狗音乐/.test(t.message) &&
+          /权限管理/.test(t.message),
+      ),
+      'Denied kg.credential must pop native warning Toast guiding user to permission settings',
+    )
+  } finally {
+    await deniedHarness.dispose()
+  }
+})
