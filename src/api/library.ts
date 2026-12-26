@@ -1,12 +1,12 @@
 import type { OperationContext } from '@shiqianjiang/ceru-plugin-sdk'
 import { KG_APPID, KG_CLIENTVER, KG_CLOUD_BASE } from '../constants.js'
 import {
-  base64ToBytes,
-  bytesToBase64,
-  playlistAesDecrypt,
+  decodeKgAesOrJsonBytes,
   playlistAesEncrypt,
+  playlistAesEncryptCloudPage,
   rsaPkcs1EncryptHex,
   signParamsKey,
+  toUint8Bytes,
 } from '../crypto/kugouCrypto.js'
 import type {
   KgCloudDriveState,
@@ -356,7 +356,7 @@ export class KugouLibraryApi {
         })
         const p = rsaPkcs1EncryptHex({
           aes: aes.key,
-          uid: Number(session.userid),
+          uid: Number(session.userid) || session.userid,
           token: session.token,
         }).toUpperCase()
 
@@ -364,6 +364,7 @@ export class KugouLibraryApi {
           path: '/v2/delete_list',
           method: 'POST',
           router: 'cloudlist.service.kugou.com',
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
           params: {
             clienttime,
             key: signParamsKey(String(clienttime)),
@@ -381,14 +382,29 @@ export class KugouLibraryApi {
           permissionContext: '删除酷狗音乐自建歌单',
         })
 
-        const bytes = rawBuf instanceof ArrayBuffer ? new Uint8Array(rawBuf) : new Uint8Array(0)
+        const bytes = toUint8Bytes(rawBuf)
         if (bytes.length > 0) {
-          const decoded = playlistAesDecrypt(bytesToBase64(bytes), aes.key)
-          if (decoded && typeof decoded === 'object' && Number(decoded.status) === 0 && Number(decoded.error_code) > 0) {
-            throw new KgApiError('NETWORK_ERROR', decoded.error_msg || '删除酷狗歌单失败')
+          let decoded: any = null
+          try {
+            decoded = decodeKgAesOrJsonBytes(bytes, aes.key)
+          } catch {
+            decoded = null
+          }
+          const errCode = Number(decoded?.error_code ?? decoded?.errcode ?? 0)
+          if (decoded && typeof decoded === 'object' && Number(decoded.status) === 0 && errCode > 0) {
+            if ([20006, 20018, 20019, 30001].includes(errCode)) {
+              throw new KgApiError('AUTH_EXPIRED', decoded.error_msg || '酷狗登录状态已过期', errCode)
+            }
+            this.client.log('warn', '[library] 删除酷狗自建歌单被网关拒绝', {
+              listid,
+              errCode,
+              errMsg: String(decoded.error_msg || ''),
+            })
+            throw new KgApiError('NETWORK_ERROR', decoded.error_msg || `删除酷狗歌单失败 (${errCode})`, errCode)
           }
         }
         this.playlistApi.invalidatePlaylistCache(`list_${listid}`)
+        this.playlistApi.invalidatePlaylistCache()
         this.client.log('info', '[library] 已删除酷狗自建歌单', { listid })
       },
       { required: true },
@@ -400,7 +416,7 @@ export class KugouLibraryApi {
    */
   async fetchCloudDrive(
     page = 1,
-    pagesize = 40,
+    pagesize = 30,
     operation: OperationContext,
   ): Promise<KgCloudDriveState> {
     return this.auth.withAuthRetry(
@@ -408,16 +424,15 @@ export class KugouLibraryApi {
       async ({ session, credential }) => {
         if (!session) throw new KgApiError('AUTH_REQUIRED', '请先登录酷狗音乐账号')
 
+        const dfid = await this.client.ensureDfid(operation)
         const clienttime = Math.floor(Date.now() / 1000)
         const mid = this.client.getDevice().mid
-        const aes = playlistAesEncrypt({
-          page: Math.max(1, page),
-          pagesize: Math.min(100, Math.max(1, pagesize)),
-          getkmr: 1,
-        })
+        const safePage = Math.max(1, page)
+        const safeSize = Math.min(100, Math.max(1, pagesize))
+        const aes = playlistAesEncryptCloudPage(safePage)
         const p = rsaPkcs1EncryptHex({
           aes: aes.key,
-          uid: Number(session.userid),
+          uid: Number(session.userid) || session.userid,
           token: session.token,
         }).toUpperCase()
 
@@ -425,15 +440,20 @@ export class KugouLibraryApi {
           baseURL: KG_CLOUD_BASE,
           path: '/v1/get_list',
           method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
           params: {
-            clienttime,
+            dfid,
             mid,
+            uuid: '-',
+            clienttime,
             key: signParamsKey(String(clienttime), KG_APPID),
             clientver: KG_CLIENTVER,
             appid: KG_APPID,
+            pagesize: safeSize,
+            getkmr: 1,
             p,
           },
-          data: base64ToBytes(aes.str),
+          data: aes.utf8Body,
           encryptType: 'none',
           clearDefaultParams: true,
           responseMode: 'arraybuffer',
@@ -443,38 +463,73 @@ export class KugouLibraryApi {
           permissionContext: '读取酷狗个人音乐云盘',
         })
 
-        const bytes = rawBuf instanceof ArrayBuffer ? new Uint8Array(rawBuf) : new Uint8Array(0)
-        const decoded = bytes.length > 0 ? playlistAesDecrypt(bytesToBase64(bytes), aes.key) : {}
-
-        if (decoded && typeof decoded === 'object' && Number(decoded.error_code) > 0) {
-          if ([20018, 20019, 30001].includes(Number(decoded.error_code))) {
-            throw new KgApiError('AUTH_EXPIRED', '酷狗云盘登录状态已过期', Number(decoded.error_code))
+        const bytes = toUint8Bytes(rawBuf)
+        let decoded: any = {}
+        if (bytes.length > 0) {
+          try {
+            decoded = decodeKgAesOrJsonBytes(bytes, aes.key)
+          } catch (parseErr) {
+            this.client.log('error', '[cloud] 酷狗个人云盘响应解密失败', {
+              byteLength: bytes.length,
+              message: parseErr instanceof Error ? parseErr.message : String(parseErr),
+            })
+            throw new KgApiError('NETWORK_ERROR', '解析酷狗个人音乐云盘数据失败')
           }
         }
 
-        const dataNode = decoded?.data || {}
+        const errCode = Number(decoded?.error_code ?? decoded?.errcode ?? 0)
+        if (decoded && typeof decoded === 'object' && errCode > 0) {
+          if ([20006, 20017, 20018, 20019, 30001].includes(errCode)) {
+            throw new KgApiError('AUTH_EXPIRED', '酷狗云盘登录状态已过期', errCode)
+          }
+          this.client.log('warn', '[cloud] 酷狗个人云盘接口返回错误码', {
+            errCode,
+            errMsg: String(decoded?.error_msg || decoded?.error || ''),
+            page: safePage,
+          })
+          throw new KgApiError(
+            'NETWORK_ERROR',
+            String(decoded?.error_msg || decoded?.error || `读取酷狗个人音乐云盘失败 (错误码 ${errCode})`),
+            errCode,
+          )
+        }
+
+        const dataNode = decoded?.data && typeof decoded.data === 'object' ? decoded.data : {}
         const rawList = Array.isArray(dataNode?.info)
           ? dataNode.info
           : Array.isArray(dataNode?.list)
             ? dataNode.list
             : []
         const count = Number(dataNode?.list_count ?? dataNode?.total ?? rawList.length) || 0
-        const availSize = Number(dataNode?.availble_size ?? 0)
+        const availSize = Number(dataNode?.availble_size ?? dataNode?.available_size ?? 0)
         const maxSize = Number(dataNode?.max_size ?? 0)
-        const usedSize = maxSize > 0 && availSize >= 0 ? Math.max(0, maxSize - availSize) : Number(dataNode?.used_size || 0)
+        const usedSize =
+          maxSize > 0 && availSize >= 0
+            ? Math.max(0, maxSize - availSize)
+            : Number(dataNode?.used_size || 0)
 
         const normalized: NormalizedTrackInfo[] = []
         for (const raw of rawList) {
           const t = normalizeKgSong(raw, { cloud: true })
           if (t) normalized.push(t)
         }
-        await this.catalog.enrichMissingTrackCovers(normalized, operation)
+        await Promise.all([
+          this.catalog.enrichMissingTrackCovers(normalized, operation),
+          this.catalog.enrichTracksPrivilege(normalized, operation),
+        ])
 
+        this.client.log('info', '[cloud] 读取酷狗个人音乐云盘成功', {
+          page: safePage,
+          pageTracks: normalized.length,
+          totalCount: count,
+        })
+
+        const stride = normalized.length > 0 ? Math.min(safeSize, normalized.length) : 30
         return {
           count,
           sizeBytes: usedSize,
           maxSizeBytes: maxSize,
-          hasMore: page * pagesize < count && normalized.length > 0,
+          hasMore: normalized.length > 0 && (safePage - 1) * stride + normalized.length < count,
           tracks: normalized.map(toHubTrack),
         }
       },

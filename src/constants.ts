@@ -41,9 +41,10 @@ export type KgQuality = (typeof QUALITIES)[number]
 
 /**
  * Maps CeruMusic canonical 8-tier quality IDs to KuGou upstream quality identifiers.
- * - `atmos`: 蝰蛇全景声 (`viper_atmos`)
- * - `atmos_plus`: 蝰蛇超清 (`viper_clear`)
- * - `master`: 蝰蛇母带 (`viper_tape`)
+ * - `atmos`: 蝰蛇全景声 (`viper_atmos`, ~60-85 MB multichannel spatial audio)
+ * - `atmos_plus`: 全景增强 (`viper_surround` / `viper_atmos`)
+ * - `master`: 蝰蛇超清母带 (`viper_clear`, 192kHz/24bit ~3600 kbps, ~90-140 MB FLAC)
+ *   Note: KuGou `viper_tape` is a 320 kbps analog tape DSP preset (same hash as `320`) and must NOT map to `master`.
  */
 export const QUALITY_TO_KG: Record<KgQuality, string> = {
   '128k': '128',
@@ -52,8 +53,8 @@ export const QUALITY_TO_KG: Record<KgQuality, string> = {
   flac: 'flac',
   hires: 'high',
   atmos: 'viper_atmos',
-  atmos_plus: 'viper_clear',
-  master: 'viper_tape',
+  atmos_plus: 'viper_atmos',
+  master: 'viper_clear',
 }
 
 export const KG_TO_QUALITY: Record<string, KgQuality> = {
@@ -63,8 +64,11 @@ export const KG_TO_QUALITY: Record<string, KgQuality> = {
   flac: 'flac',
   high: 'hires',
   viper_atmos: 'atmos',
-  viper_clear: 'atmos_plus',
-  viper_tape: 'master',
+  viper_surround: 'atmos_plus',
+  magic_atmos: 'atmos_plus',
+  dolby: 'atmos_plus',
+  viper_clear: 'master',
+  viper_master: 'master',
   super: 'master',
 }
 
@@ -89,6 +93,7 @@ export const KG_LISTEN_BASE = 'https://listenservice.kugou.com'
 export const KG_IMAGE_BASE = 'https://expendablekmr.kugou.com'
 export const KG_RELATED_BASE = 'https://listkmrp3cdnretry.kugou.com'
 export const KG_OPENAPI_BASE = 'https://openapi.kugou.com'
+export const KG_MOBILECDN_BASE = 'http://mobilecdn.kugou.com'
 
 export const KG_ANDROID_SALT = 'OIlwieks28dk2k092lksi2UIkp'
 export const KG_CONCEPT_SALT = 'LnT6xpN3khm36zse0QzvmgTZ3waWdRSA'

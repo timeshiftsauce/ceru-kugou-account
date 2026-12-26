@@ -18,6 +18,7 @@ export interface KgDeviceIdentity {
   dev: string
   mac: string
   registeredAt: number
+  dfidVerified?: boolean
 }
 
 export interface KgSessionRecord {
@@ -68,6 +69,7 @@ export interface NormalizedTrackInfo {
   hqHash?: string
   sqHash?: string
   resHash?: string
+  superHash?: string
   mixsongid: number
   audioId: number
   fileId?: number
@@ -84,6 +86,7 @@ export interface NormalizedTrackInfo {
   qualities: KgQuality[]
   qualitySizes: Partial<Record<KgQuality, number>>
   qualityHashes?: Partial<Record<KgQuality, string>>
+  privilegeEnriched?: boolean
   playCount?: number
 }
 

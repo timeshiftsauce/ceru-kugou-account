@@ -319,7 +319,8 @@ export class KugouPlaylistApi {
     const task = (async (): Promise<CachedPlaylistPage> => {
       const hint = this.getPlaylistSummaryHint(playlistId)
       const resolved = await this.resolveGlobalCollectionId(playlistId, operation)
-      const targetListId = options?.listid ?? resolved.listid ?? hint?.listid
+      const targetListId =
+        options?.listid ?? resolved.listid ?? (hint?.owned ? hint.listid : undefined)
 
       // Path A: User's own / cloud playlist with `listid` (`/v4/get_list_all_file_v3`)
       if (targetListId) {
@@ -356,7 +357,7 @@ export class KugouPlaylistApi {
             const t = normalizeKgSong(raw)
             if (t) tracks.push(t)
           }
-          await this.catalog.enrichMissingTrackCovers(tracks, operation)
+          await this.catalog.enrichTracksFull(tracks, operation)
 
           return {
             summary: hint,
@@ -395,7 +396,7 @@ export class KugouPlaylistApi {
         const tracks = rawSongs
           .map((r: any) => normalizeKgSong(r))
           .filter((x: NormalizedTrackInfo | null): x is NormalizedTrackInfo => Boolean(x))
-        await this.catalog.enrichMissingTrackCovers(tracks, operation)
+        await this.catalog.enrichTracksFull(tracks, operation)
         const summary = normalizeKgPlaylist({ ...infoNode, specialid: Number(gid) }) || hint
         if (summary) this.rememberPlaylistSummary(summary)
         const resObj: CachedPlaylistPage = {
@@ -464,7 +465,7 @@ export class KugouPlaylistApi {
         const t = normalizeKgSong(raw)
         if (t) tracks.push(t)
       }
-      await this.catalog.enrichMissingTrackCovers(tracks, operation)
+      await this.catalog.enrichTracksFull(tracks, operation)
 
       const out: CachedPlaylistPage = {
         summary: summary || undefined,

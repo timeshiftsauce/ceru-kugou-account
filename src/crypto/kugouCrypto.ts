@@ -1,9 +1,7 @@
 import {
-  constants as cryptoConstants,
   createCipheriv,
   createDecipheriv,
   createHash,
-  publicEncrypt,
   randomBytes,
 } from '@shiqianjiang/ceru-plugin-sdk/compat/crypto'
 import { zlibSync } from 'fflate'
@@ -18,8 +16,6 @@ import {
   KG_LITE_SIGN_KEY_SALT,
   KG_SIGN_KEY_SALT,
   KG_WEB_SALT,
-  PUBLIC_LITE_RSA_KEY,
-  PUBLIC_RSA_KEY,
 } from '../constants.js'
 
 const textEncoder = new TextEncoder()
@@ -67,6 +63,21 @@ export function base64ToBytes(b64: string): Uint8Array {
     out[i] = binary.charCodeAt(i) & 0xff
   }
   return out
+}
+
+export function toUint8Bytes(raw: unknown): Uint8Array {
+  if (!raw) return new Uint8Array(0)
+  if (raw instanceof Uint8Array) return raw
+  if (ArrayBuffer.isView(raw)) {
+    return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+  }
+  if (
+    raw instanceof ArrayBuffer ||
+    Object.prototype.toString.call(raw) === '[object ArrayBuffer]'
+  ) {
+    return new Uint8Array(raw as ArrayBuffer)
+  }
+  return new Uint8Array(0)
 }
 
 export function md5Hex(input: string | Uint8Array): string {
@@ -258,8 +269,234 @@ export function playlistAesDecrypt(b64Cipher: string, key: string): any {
 }
 
 /**
+ * Decodes a binary response from KuGou AES-128-CBC endpoints (`r_register_dev`, `/v2/delete_list`, `/v1/get_list`),
+ * safely handling both AES-128-CBC encrypted JSON and unencrypted plain-JSON responses (since `CryptoJS.AES.decrypt`
+ * returns non-object text rather than throwing on non-AES payloads).
+ */
+export function decodeKgAesOrJsonBytes(bytes: Uint8Array, aesKey: string): any {
+  if (!bytes || bytes.length === 0) return null
+  if (bytes[0] === 0x7b || bytes[0] === 0x5b) {
+    try {
+      const plain = JSON.parse(bytesToUtf8(bytes))
+      if (plain && typeof plain === 'object') return plain
+    } catch {
+      // Fall through to AES decryption
+    }
+  }
+  if (bytes.length % 16 === 0) {
+    try {
+      const decrypted = playlistAesDecrypt(bytesToBase64(bytes), aesKey)
+      if (decrypted && typeof decrypted === 'object') return decrypted
+    } catch {
+      // Fall through to plain UTF-8 fallback
+    }
+  }
+  const fallbackTxt = bytesToUtf8(bytes).trim()
+  if (fallbackTxt.startsWith('{') || fallbackTxt.startsWith('[')) {
+    return JSON.parse(fallbackTxt)
+  }
+  throw new Error('Unable to decode KuGou binary payload')
+}
+
+const CLOUD_PAGE_UTF8_WIRE_KEYS: Record<number, string> = {
+  1: 'kfgcaa',
+  2: 'thzeaa',
+  3: '64bhaa',
+  4: 'yoijaa',
+  5: 'ah0kaa',
+  6: 'tl7maa',
+  7: 'prqpaa',
+  8: '0goraa',
+  9: '6wltaa',
+  10: 'z7dwaa',
+  11: '5d8xaa',
+  12: 'hrp0aa',
+  13: '0q71aa',
+  14: 'tza4aa',
+  15: 'xf16aa',
+  16: 'pz69aa',
+  17: 'wr6aba',
+  18: 'wd2cba',
+  19: 'uoffba',
+  20: 's2tiba',
+  21: 'gdhjba',
+  22: 'qehmba',
+  23: '4rtnba',
+  24: '6f1pba',
+  25: '1tntba',
+  26: '863tba',
+  27: 'gzewba',
+  28: 'habyba',
+  29: 'aug0ba',
+  30: '90p2ba',
+}
+
+const cloudPageWireCache = new Map<number, { key: string; utf8Body: string }>()
+
+function isStrictWireSafeUtf8(b: Uint8Array): boolean {
+  const n = b.length
+  if (n === 0) return false
+  if (b[0] <= 0x20 || b[0] === 0x7b || b[0] === 0x5b || b[n - 1] <= 0x20) return false
+  let i = 0
+  while (i < n) {
+    const c = b[i]
+    if (c === 0x00) return false
+    if (c <= 0x7f) {
+      i++
+      continue
+    }
+    if (c >= 0xc2 && c <= 0xdf) {
+      if (i + 1 >= n || (b[i + 1] & 0xc0) !== 0x80) return false
+      i += 2
+      continue
+    }
+    if (c === 0xe0) {
+      if (i + 2 >= n || b[i + 1] < 0xa0 || b[i + 1] > 0xbf || (b[i + 2] & 0xc0) !== 0x80) return false
+      i += 3
+      continue
+    }
+    if ((c >= 0xe1 && c <= 0xec) || (c >= 0xee && c <= 0xef)) {
+      if (i + 2 >= n || (b[i + 1] & 0xc0) !== 0x80 || (b[i + 2] & 0xc0) !== 0x80) return false
+      if (c === 0xef && b[i + 1] === 0xbb && b[i + 2] === 0xbf) return false
+      i += 3
+      continue
+    }
+    if (c === 0xed) {
+      if (i + 2 >= n || b[i + 1] < 0x80 || b[i + 1] > 0x9f || (b[i + 2] & 0xc0) !== 0x80) return false
+      i += 3
+      continue
+    }
+    if (c === 0xf0) {
+      if (
+        i + 3 >= n ||
+        b[i + 1] < 0x90 ||
+        b[i + 1] > 0xbf ||
+        (b[i + 2] & 0xc0) !== 0x80 ||
+        (b[i + 3] & 0xc0) !== 0x80
+      ) {
+        return false
+      }
+      i += 4
+      continue
+    }
+    if (c >= 0xf1 && c <= 0xf3) {
+      if (
+        i + 3 >= n ||
+        (b[i + 1] & 0xc0) !== 0x80 ||
+        (b[i + 2] & 0xc0) !== 0x80 ||
+        (b[i + 3] & 0xc0) !== 0x80
+      ) {
+        return false
+      }
+      i += 4
+      continue
+    }
+    if (c === 0xf4) {
+      if (
+        i + 3 >= n ||
+        b[i + 1] < 0x80 ||
+        b[i + 1] > 0x8f ||
+        (b[i + 2] & 0xc0) !== 0x80 ||
+        (b[i + 3] & 0xc0) !== 0x80
+      ) {
+        return false
+      }
+      i += 4
+      continue
+    }
+    return false
+  }
+  return true
+}
+
+function encryptWith6CharKey(plainBytes: Uint8Array, key: string): Uint8Array {
+  const digest = md5Hex(key)
+  const encKey = utf8ToBytes(digest.slice(0, 16))
+  const iv = utf8ToBytes(digest.slice(16, 32))
+  const cipher = createCipheriv('aes-128-cbc', encKey, iv)
+  const part1 = new Uint8Array(cipher.update(plainBytes))
+  const part2 = new Uint8Array(cipher.final())
+  const combined = new Uint8Array(part1.length + part2.length)
+  combined.set(part1, 0)
+  combined.set(part2, part1.length)
+  return combined
+}
+
+/**
+ * Produces a 100% UTF-8-bijective 16-byte AES-128-CBC ciphertext for `{"page":N}` so that
+ * `ctx.http.request` (which crosses the v3 `ceru-js@1` JSON bridge as a JS string) delivers
+ * the exact raw 16-byte binary AES ciphertext to `https://mcloudservice.kugou.com/v1/get_list`
+ * when Axios writes `Buffer.from(body, 'utf8')` on the Host!
+ */
+export function playlistAesEncryptCloudPage(page: number): { key: string; utf8Body: string } {
+  const safePage = Math.max(1, Math.trunc(page) || 1)
+  const hit = cloudPageWireCache.get(safePage)
+  if (hit) return hit
+
+  const plainBytes = utf8ToBytes(`{"page":${safePage}}`)
+  const presetKey = CLOUD_PAGE_UTF8_WIRE_KEYS[safePage]
+  if (presetKey) {
+    const out = encryptWith6CharKey(plainBytes, presetKey)
+    if (isStrictWireSafeUtf8(out)) {
+      const utf8Body = bytesToUtf8(out)
+      const entry = { key: presetKey, utf8Body }
+      cloudPageWireCache.set(safePage, entry)
+      return entry
+    }
+  }
+
+  const alpha = 'abcdefghijklmnopqrstuvwxyz0123456789'
+  let n = safePage * 100003
+  for (let attempt = 0; attempt < 150_000; attempt++) {
+    n++
+    let x = n
+    let k = ''
+    for (let i = 0; i < 6; i++) {
+      k += alpha[x % 36]
+      x = Math.floor(x / 36)
+    }
+    const out = encryptWith6CharKey(plainBytes, k)
+    if (isStrictWireSafeUtf8(out)) {
+      const utf8Body = bytesToUtf8(out)
+      const rt = utf8ToBytes(utf8Body)
+      if (rt.length === out.length) {
+        const entry = { key: k, utf8Body }
+        cloudPageWireCache.set(safePage, entry)
+        return entry
+      }
+    }
+  }
+  throw new Error('Failed to derive wire-safe UTF-8 AES block for cloud page')
+}
+
+const RSA_MAIN_MODULUS = BigInt(
+  '0xc8006ed03842d2628209bd314984ca5ed6cfe06e30c95f9d4704d9c49791d7a935ba950ecb0bc8ebf5f5994f0bac927a7eb151b3c1de343303fa539c83136eccfd7d7e511e2dbce18eaa9f784c9b50d443e75865979e0a5e216e46c684066a8d6b998580bbaa22d73f5790286bb14742e83244e44db6d707ffe162c5c7002d45',
+)
+const RSA_LITE_MODULUS = BigInt(
+  '0xc40a2d0da76511f3bb1cc2bbd3afbd8bea83b4d6b05b6c13eb8920c53f1af7679b32ba0d0edb843240ef1b836efed3ee240734c14c1399fd6594d16af22f52525d14d72e0155c6dcc8638d4f7bb94f3a0b1f4c29f991972f2a160a25eb0a9e724336be7f69bbd319ffab1c6dd8470b021dc434f3faba89f4a2a01b33bdbdd08b',
+)
+const RSA_PUBLIC_EXPONENT = 0x10001n
+
+function rsaModPow1024Hex(block128: Uint8Array, useLiteKey: boolean): string {
+  const n = useLiteKey ? RSA_LITE_MODULUS : RSA_MAIN_MODULUS
+  let base = BigInt('0x' + bytesToHex(block128))
+  if (base >= n) {
+    throw new Error('RSA input block exceeds 1024-bit modulus')
+  }
+  let exp = RSA_PUBLIC_EXPONENT
+  let result = 1n
+  while (exp > 0n) {
+    if (exp & 1n) result = (result * base) % n
+    exp >>= 1n
+    base = (base * base) % n
+  }
+  return result.toString(16).padStart(256, '0')
+}
+
+/**
  * Zero-padded raw RSA-1024 encryption (`cryptoRSAEncrypt`), returning 256-char hex.
- * Used by `login_by_token`, `login_by_openplat`, `v3/get_my_info`, `user_listen`, and `v2/get_grade_info`.
+ * Implemented with pure-JS `BigInt` modular exponentiation so it never triggers
+ * `Unsupported RSA padding` inside Electron BoringSSL or `ceru-js@1` compat/crypto.
  */
 export function rsaRawEncryptHex(
   payload: string | Record<string, unknown>,
@@ -273,30 +510,41 @@ export function rsaRawEncryptHex(
   }
   const padded = new Uint8Array(keyLen)
   padded.set(raw, 0)
-  const encrypted = publicEncrypt(
-    {
-      key: useLiteKey ? PUBLIC_LITE_RSA_KEY : PUBLIC_RSA_KEY,
-      padding: cryptoConstants.RSA_NO_PADDING,
-    },
-    padded,
-  )
-  return bytesToHex(new Uint8Array(encrypted))
+  return rsaModPow1024Hex(padded, useLiteKey)
 }
 
 /**
- * Standard PKCS#1 v1.5 RSA-1024 encryption (`rsaEncrypt2`), returning 256-char hex.
- * Used by `register_dev`, `user_cloud`, and `delete_list`.
+ * Standard RFC 8017 PKCS#1 v1.5 (`EME-PKCS1-v1_5`) RSA-1024 encryption (`rsaEncrypt2`), returning 256-char hex.
+ * Used by `r_register_dev`, `user_cloud` (`mcloudservice.kugou.com/v1/get_list`), and `/v2/delete_list`.
+ * Implemented with pure-JS `BigInt` modular exponentiation to work reliably across Electron BoringSSL & QuickJS.
  */
 export function rsaPkcs1EncryptHex(
   payload: string | Record<string, unknown>,
   useLiteKey = false,
 ): string {
   const text = typeof payload === 'string' ? payload : JSON.stringify(payload)
-  const encrypted = publicEncrypt(
-    useLiteKey ? PUBLIC_LITE_RSA_KEY : PUBLIC_RSA_KEY,
-    utf8ToBytes(text),
-  )
-  return bytesToHex(new Uint8Array(encrypted))
+  const raw = utf8ToBytes(text)
+  const keyLen = 128
+  if (raw.length > keyLen - 11) {
+    throw new Error(`PKCS#1 v1.5 RSA payload exceeds ${keyLen - 11}-byte limit (got ${raw.length})`)
+  }
+  const block = new Uint8Array(keyLen)
+  block[0] = 0x00
+  block[1] = 0x02
+  const psLen = keyLen - 3 - raw.length
+  let filled = 0
+  while (filled < psLen) {
+    const rnd = new Uint8Array(randomBytes(Math.max(16, psLen - filled + 8)))
+    for (let i = 0; i < rnd.length && filled < psLen; i++) {
+      if (rnd[i] !== 0) {
+        block[2 + filled] = rnd[i]
+        filled++
+      }
+    }
+  }
+  block[2 + psLen] = 0x00
+  block.set(raw, 3 + psLen)
+  return rsaModPow1024Hex(block, useLiteKey)
 }
 
 export function buildFmUInfo(token: string): string {

@@ -9,9 +9,12 @@ import {
   KG_APPID,
   KG_CLIENTVER,
   KG_IMAGE_BASE,
+  KG_MOBILECDN_BASE,
   KG_OPENAPI_BASE,
   PLUGIN_ID,
   PROVIDER_ID,
+  QUALITIES,
+  type KgQuality,
 } from '../constants.js'
 import {
   decodeHtmlEntities,
@@ -29,6 +32,7 @@ import type {
 import type { KgAuthManager } from './auth.js'
 import type { KugouClient } from './client.js'
 import {
+  applyRelateGoodsQualities,
   getCachedTrackByHash,
   normalizeKgAlbum,
   normalizeKgArtist,
@@ -88,6 +92,7 @@ export class KugouCatalogApi {
         encryptType: 'none',
         clearDefaultParams: true,
         operation,
+        silentPermission: true,
         timeoutMs: 4000,
       })
 
@@ -106,6 +111,156 @@ export class KugouCatalogApi {
     } catch {
       // Optional cover enrichment never blocks track listing
     }
+  }
+
+  /**
+   * Batch-discovers full 8-tier KuGou audio qualities — including `master` (`viper_clear` 192kHz/24bit ~3600kbps),
+   * `atmos` (`viper_atmos` 蝰蛇全景声), `atmos_plus` (`viper_surround`), `hires`, and `flac` —
+   * plus missing `albumId` and `mixsongid` via `/v2/get_res_privilege/lite` (`media.store.kugou.com`).
+   */
+  async enrichTracksPrivilege(
+    tracks: NormalizedTrackInfo[],
+    operation: OperationContext,
+  ): Promise<void> {
+    const pending: NormalizedTrackInfo[] = []
+    const seen = new Set<string>()
+    for (const t of tracks) {
+      if (!t?.hash || t.privilegeEnriched) continue
+      const cached = getCachedTrackByHash(t.hash)
+      if (cached?.privilegeEnriched) {
+        t.qualities = [...cached.qualities]
+        t.qualitySizes = { ...cached.qualitySizes, ...t.qualitySizes }
+        t.qualityHashes = { ...(cached.qualityHashes || {}), ...(t.qualityHashes || {}) }
+        t.mixsongid = t.mixsongid || cached.mixsongid
+        t.albumId = t.albumId || cached.albumId
+        t.privilegeEnriched = true
+        continue
+      }
+      const upper = t.hash.toUpperCase()
+      if (!seen.has(upper)) {
+        seen.add(upper)
+        pending.push(t)
+      }
+    }
+    if (pending.length === 0) return
+
+    const chunkSize = 35
+    for (let start = 0; start < pending.length; start += chunkSize) {
+      if (operation?.signal?.aborted) return
+      const chunk = pending.slice(start, start + chunkSize)
+      try {
+        const res = await this.client.request<any>({
+          path: '/v2/get_res_privilege/lite',
+          method: 'POST',
+          router: 'media.store.kugou.com',
+          data: {
+            appid: KG_APPID,
+            area_code: 1,
+            behavior: 'play',
+            clientver: KG_CLIENTVER,
+            need_hash_offset: 1,
+            relate: 1,
+            support_verify: 1,
+            resource: chunk.map((t) => ({
+              type: 'audio',
+              page_id: 0,
+              hash: t.hash.toLowerCase(),
+              album_id: Number(t.albumId || 0) || 0,
+            })),
+            qualities: [
+              '128',
+              '320',
+              'flac',
+              'high',
+              'super',
+              'viper_atmos',
+              'viper_clear',
+            ],
+          },
+          operation,
+          silentPermission: true,
+          timeoutMs: 4500,
+        })
+
+        const items = Array.isArray(res?.data) ? res.data : []
+        const byHash = new Map<string, any>()
+        for (const entry of items) {
+          const eh = String(entry?.hash || '').trim().toUpperCase()
+          if (eh) byHash.set(eh, entry)
+          if (Array.isArray(entry?.relate_goods)) {
+            for (const g of entry.relate_goods) {
+              const gh = String(g?.hash || '').trim().toUpperCase()
+              if (gh && !byHash.has(gh)) byHash.set(gh, entry)
+            }
+          }
+        }
+
+        for (let idx = 0; idx < chunk.length; idx++) {
+          const target = chunk[idx]
+          const entry = byHash.get(target.hash.toUpperCase()) || items[idx]
+          if (!entry || typeof entry !== 'object') continue
+
+          const qHashes: Partial<Record<KgQuality, string>> = {
+            ...(target.qualityHashes || {}),
+          }
+          const qSizes: Partial<Record<KgQuality, number>> = {
+            ...target.qualitySizes,
+          }
+          applyRelateGoodsQualities(entry.relate_goods, qHashes, qSizes)
+
+          const nextQualities = QUALITIES.filter((q) => Boolean(qHashes[q]))
+          if (nextQualities.length > 0) {
+            target.qualities = nextQualities
+          }
+          target.qualityHashes = qHashes
+          target.qualitySizes = qSizes
+          if (!target.mixsongid && Number(entry.album_audio_id) > 0) {
+            target.mixsongid = Number(entry.album_audio_id)
+          }
+          const resolvedAid =
+            Number(entry.album_id) > 0
+              ? Number(entry.album_id)
+              : Number(entry.recommend_album_id) > 0
+                ? Number(entry.recommend_album_id)
+                : 0
+          if ((!target.albumId || target.albumId === '0') && resolvedAid > 0) {
+            target.albumId = String(resolvedAid)
+          }
+          if (!target.albumTitle && typeof entry.albumname === 'string' && entry.albumname.trim()) {
+            target.albumTitle = entry.albumname.trim()
+          }
+          target.privilegeEnriched = true
+          rememberNormalizedTrack(target)
+        }
+
+        // Propagate enriched fields to any duplicate hashes in `tracks`
+        for (const t of tracks) {
+          if (t.privilegeEnriched) continue
+          const cached = getCachedTrackByHash(t.hash)
+          if (cached?.privilegeEnriched) {
+            t.qualities = [...cached.qualities]
+            t.qualitySizes = { ...cached.qualitySizes, ...t.qualitySizes }
+            t.qualityHashes = { ...(cached.qualityHashes || {}), ...(t.qualityHashes || {}) }
+            t.mixsongid = t.mixsongid || cached.mixsongid
+            t.albumId = t.albumId || cached.albumId
+            t.privilegeEnriched = true
+          }
+        }
+      } catch {
+        // Optional batch quality enrichment never blocks track listing
+      }
+    }
+  }
+
+  async enrichTracksFull(
+    tracks: NormalizedTrackInfo[],
+    operation: OperationContext,
+  ): Promise<void> {
+    if (!tracks.length) return
+    await Promise.all([
+      this.enrichMissingTrackCovers(tracks, operation),
+      this.enrichTracksPrivilege(tracks, operation),
+    ])
   }
 
   async searchTracks(
@@ -144,7 +299,7 @@ export class KugouCatalogApi {
       const track = normalizeKgSong(raw)
       if (track) normalized.push(track)
     }
-    await this.enrichMissingTrackCovers(normalized, operation)
+    await this.enrichTracksFull(normalized, operation)
 
     const items = normalized.map((t) => toSdkTrackItem(t))
     const hasMore = page * pagesize < total && items.length > 0
@@ -467,7 +622,7 @@ export class KugouCatalogApi {
       const t = normalizeKgSong(raw)
       if (t) normalized.push(t)
     }
-    await this.enrichMissingTrackCovers(normalized, operation)
+    await this.enrichTracksFull(normalized, operation)
     const items = normalized.map((t) => toSdkTrackItem(t))
     const hasMore = page * pagesize < total && items.length >= pagesize
     return {
@@ -518,6 +673,7 @@ export class KugouCatalogApi {
       const topTracks = (Array.isArray(searchRes?.data?.lists) ? searchRes.data.lists : [])
         .map((r: any) => normalizeKgSong(r))
         .filter((x: NormalizedTrackInfo | null): x is NormalizedTrackInfo => Boolean(x))
+      await this.enrichTracksFull(topTracks, operation)
       const firstId = topTracks[0]?.artists?.[0]?.id || idOrKeyword.trim()
       return {
         artist: {
@@ -635,7 +791,7 @@ export class KugouCatalogApi {
       topTracks = matched.length >= 3 ? matched : searched
     }
 
-    await this.enrichMissingTrackCovers(topTracks, operation)
+    await this.enrichTracksFull(topTracks, operation)
 
     const rawAlbums = Array.isArray(albumsRes?.data)
       ? albumsRes.data
@@ -646,20 +802,85 @@ export class KugouCatalogApi {
       .map(normalizeKgAlbum)
       .filter((x: KgAlbumSummary | null): x is KgAlbumSummary => Boolean(x))
 
+    this.client.log('info', '[catalog] 读取歌手主页完成', {
+      artistId: artist.id,
+      artistName: artist.name,
+      topTracks: topTracks.length,
+      albums: albums.length,
+    })
+
     return { artist, topTracks, albums }
+  }
+
+  async resolveAlbumIdByHash(hashInput: string, operation: OperationContext): Promise<string> {
+    const clean = String(hashInput || '').trim().toUpperCase()
+    if (!/^[0-9A-F]{32}$/.test(clean)) return ''
+    const cached = getCachedTrackByHash(clean)
+    if (cached?.albumId && cached.albumId !== '0') return cached.albumId
+
+    const priv = await this.client
+      .request<any>({
+        path: '/v2/get_res_privilege/lite',
+        method: 'POST',
+        router: 'media.store.kugou.com',
+        data: {
+          appid: KG_APPID,
+          area_code: 1,
+          behavior: 'play',
+          clientver: KG_CLIENTVER,
+          need_hash_offset: 1,
+          relate: 1,
+          support_verify: 1,
+          resource: [{ type: 'audio', page_id: 0, hash: clean.toLowerCase(), album_id: 0 }],
+          qualities: ['128', '320', 'flac', 'high'],
+        },
+        operation,
+      })
+      .catch(() => null)
+    const item = priv?.data?.[0]
+    const aid =
+      Number(item?.album_id) > 0
+        ? Number(item.album_id)
+        : Number(item?.recommend_album_id) > 0
+          ? Number(item.recommend_album_id)
+          : 0
+    return aid > 0 ? String(aid) : ''
   }
 
   async getAlbumDetail(
     albumId: string,
     operation: OperationContext,
     page = 1,
-    pagesize = 50,
+    pagesize = 60,
+    fallbackTrackHash?: string,
   ): Promise<{
     album: KgAlbumSummary
     tracks: NormalizedTrackInfo[]
     total: number
   }> {
-    const cleanId = albumId.trim()
+    let cleanId = String(albumId || '').trim()
+    if ((!cleanId || cleanId === '0') && fallbackTrackHash) {
+      cleanId = await this.resolveAlbumIdByHash(fallbackTrackHash, operation)
+    }
+    if (!cleanId || cleanId === '0') {
+      return {
+        album: { id: '0', title: '未知专辑', artistName: '未知歌手', artworkUrl: '' },
+        tracks: [],
+        total: 0,
+      }
+    }
+
+    // If a non-numeric album title was passed, resolve numeric album_id via album search first
+    if (!/^\d+$/.test(cleanId)) {
+      const searched = await this.searchArtistsAndAlbums(cleanId, operation, 3).catch(() => ({
+        artists: [],
+        albums: [],
+      }))
+      if (searched.albums[0]?.id) {
+        cleanId = searched.albums[0].id
+      }
+    }
+
     const [detailRes, songsRes] = await Promise.all([
       this.client
         .request<any>({
@@ -693,32 +914,105 @@ export class KugouCatalogApi {
         .catch(() => null),
     ])
 
-    const albumNode = Array.isArray(detailRes?.data) ? detailRes.data[0] : detailRes?.data
-    const album =
-      normalizeKgAlbum(albumNode) || {
-        id: cleanId,
-        title: `专辑 ${cleanId}`,
-        artistName: '未知歌手',
-        artworkUrl: '',
-      }
+    const albumNode = Array.isArray(detailRes?.data) ? detailRes?.data[0] : detailRes?.data
+    let parsedAlbum = normalizeKgAlbum(albumNode)
 
-    const rawSongs = Array.isArray(songsRes?.data?.songs)
+    let rawSongs = Array.isArray(songsRes?.data?.songs)
       ? songsRes.data.songs
       : Array.isArray(songsRes?.data)
         ? songsRes.data
         : []
+    let usedCdnFallback = false
+    let cdnTotal = 0
+
+    // Dual-redundancy fallback via `mobilecdn.kugou.com/api/v3/album/{info,song}` if `openapi` rate-limits (`20028`)
+    if (!parsedAlbum || rawSongs.length === 0) {
+      const [cdnInfo, cdnSongs] = await Promise.all([
+        !parsedAlbum
+          ? this.client
+              .request<any>({
+                baseURL: KG_MOBILECDN_BASE,
+                path: '/api/v3/album/info',
+                method: 'GET',
+                params: { version: 9108, albumid: cleanId, plat: 0 },
+                encryptType: 'none',
+                clearDefaultParams: true,
+                clearDefaultHeaders: true,
+                operation,
+                timeoutMs: 5000,
+              })
+              .catch(() => null)
+          : Promise.resolve(null),
+        rawSongs.length === 0
+          ? this.client
+              .request<any>({
+                baseURL: KG_MOBILECDN_BASE,
+                path: '/api/v3/album/song',
+                method: 'GET',
+                params: {
+                  version: 9108,
+                  albumid: cleanId,
+                  plat: 0,
+                  pagesize,
+                  area_code: 1,
+                  page,
+                },
+                encryptType: 'none',
+                clearDefaultParams: true,
+                clearDefaultHeaders: true,
+                operation,
+                timeoutMs: 5000,
+              })
+              .catch(() => null)
+          : Promise.resolve(null),
+      ])
+
+      if (!parsedAlbum && cdnInfo?.data) {
+        parsedAlbum = normalizeKgAlbum(cdnInfo.data)
+      }
+      if (rawSongs.length === 0 && Array.isArray(cdnSongs?.data?.info) && cdnSongs.data.info.length > 0) {
+        rawSongs = cdnSongs.data.info
+        cdnTotal = Number(cdnSongs?.data?.total || rawSongs.length)
+        usedCdnFallback = true
+      }
+    }
+
+    const album: KgAlbumSummary = parsedAlbum || {
+      id: cleanId,
+      title: `专辑 ${cleanId}`,
+      artistName: '未知歌手',
+      artworkUrl: '',
+    }
+
     const tracks = rawSongs
       .map((r: any) =>
         normalizeKgSong({
           ...r,
-          album_id: r?.album_id || album.id,
-          album_name: r?.album_name || album.title,
-          sizable_cover: r?.sizable_cover || album.artworkUrl,
+          album_id: r?.album_id || r?.base?.album_id || album.id,
+          album_name: r?.album_name || r?.base?.album_name || album.title,
+          author_name:
+            r?.author_name ||
+            r?.base?.author_name ||
+            (album.artistName !== '未知歌手' ? album.artistName : undefined),
+          sizable_cover: r?.sizable_cover || r?.trans_param?.union_cover || album.artworkUrl,
         }),
       )
       .filter((x: NormalizedTrackInfo | null): x is NormalizedTrackInfo => Boolean(x))
 
-    const total = Number(songsRes?.data?.total || tracks.length)
+    await this.enrichTracksFull(tracks, operation)
+    if (!album.artworkUrl && tracks[0]?.artworkUrl) {
+      album.artworkUrl = tracks[0].artworkUrl
+    }
+
+    const total = Number(songsRes?.data?.total || cdnTotal || tracks.length)
+    this.client.log('info', '[catalog] 读取专辑详情完成', {
+      albumId: album.id,
+      albumTitle: album.title,
+      tracks: tracks.length,
+      total,
+      usedCdnFallback,
+    })
+
     return { album, tracks, total }
   }
 

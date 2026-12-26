@@ -62,9 +62,9 @@ function formatDuration(ms: number): string {
         <template v-if="track.albumTitle">
           <span class="am-dot">·</span>
           <span
-            v-if="track.albumMid"
+            v-if="track.albumMid || track.hash"
             class="am-link"
-            @click.stop="emit('openAlbum', track.albumMid, track.albumTitle, track.artworkUrl, track.artist)"
+            @click.stop="emit('openAlbum', track.albumMid || '', track.albumTitle, track.artworkUrl, track.artist)"
           >
             {{ track.albumTitle }}
           </span>

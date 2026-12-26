@@ -597,7 +597,11 @@ export default definePlugin(async (ctx) => {
               cachedUserPlaylists = lists
               lastPlaylistsSyncAt = Date.now()
             })
-            .catch(() => {})
+            .catch((err) => {
+              client.log('warn', '[hub] 刷新用户歌单列表失败', {
+                message: err instanceof Error ? err.message : String(err),
+              })
+            })
         }
 
         if (
@@ -614,7 +618,11 @@ export default definePlugin(async (ctx) => {
               }
               lastCloudSyncAt = Date.now()
             })
-            .catch(() => {})
+            .catch((err) => {
+              client.log('warn', '[hub] 预取个人云盘容量摘要失败', {
+                message: err instanceof Error ? err.message : String(err),
+              })
+            })
         }
 
         if (
@@ -627,7 +635,11 @@ export default definePlugin(async (ctx) => {
               cachedListeningReport = rep
               lastReportSyncAt = Date.now()
             })
-            .catch(() => {})
+            .catch((err) => {
+              client.log('warn', '[hub] 刷新听歌等级报告失败', {
+                message: err instanceof Error ? err.message : String(err),
+              })
+            })
         }
       }
 
@@ -732,58 +744,229 @@ export default definePlugin(async (ctx) => {
       scheduleSilentPlaylistsRefresh(500)
     })
 
+    const SAFE_LOG_INPUT_KEYS = [
+      'tab',
+      'activeTab',
+      'id',
+      'listid',
+      'playlistId',
+      'localPlaylistId',
+      'targetListId',
+      'albumId',
+      'idOrKeyword',
+      'keyword',
+      'query',
+      'hash',
+      'page',
+      'pagesize',
+      'limit',
+      'areaId',
+      'mode',
+      'channel',
+      'liked',
+      'removeStale',
+      'force',
+      'section',
+      'action',
+    ] as const
+
+    const SILENT_SUCCESS_ACTIONS = new Set([
+      'ui.toast',
+      'library.visible',
+      'hub.poll',
+      'radio.status',
+      'login.state',
+      'settings.state',
+    ])
+
+    function summarizeSafeInput(input: unknown): Record<string, unknown> {
+      if (!input || typeof input !== 'object' || Array.isArray(input)) return {}
+      const rec = input as Record<string, unknown>
+      const out: Record<string, unknown> = {}
+      for (const k of SAFE_LOG_INPUT_KEYS) {
+        const val = rec[k]
+        if (val === undefined || val === null || val === '') continue
+        if (typeof val === 'string') {
+          out[k] = val.length > 80 ? `${val.slice(0, 80)}…` : val
+        } else if (typeof val === 'number' || typeof val === 'boolean') {
+          out[k] = val
+        }
+      }
+      if (!out.id && rec.ref && typeof rec.ref === 'object') {
+        const refId = (rec.ref as Record<string, unknown>).id
+        if (typeof refId === 'string' && refId) out.refId = refId
+      }
+      if (Array.isArray(rec.refs)) {
+        out.refsCount = rec.refs.length
+      }
+      return out
+    }
+
+    function summarizeSafeResult(res: unknown): Record<string, unknown> {
+      if (!res || typeof res !== 'object') return {}
+      if (Array.isArray(res)) return { items: res.length }
+      const r = res as Record<string, unknown>
+      const out: Record<string, unknown> = {}
+      if (typeof r.ok === 'boolean') out.ok = r.ok
+      if (typeof r.count === 'number') out.count = r.count
+      if (typeof r.total === 'number') out.total = r.total
+      if (typeof r.totalEstimate === 'number') out.total = r.totalEstimate
+      if (typeof r.hasMore === 'boolean') out.hasMore = r.hasMore
+      if (typeof r.quality === 'string') out.quality = r.quality
+      if (Array.isArray(r.items)) out.items = r.items.length
+      if (Array.isArray(r.tracks)) out.tracks = r.tracks.length
+      if (Array.isArray(r.list)) out.list = r.list.length
+      if (Array.isArray(r.topTracks)) out.topTracks = r.topTracks.length
+      if (Array.isArray(r.albums)) out.albums = r.albums.length
+      if (Array.isArray(r.artists)) out.artists = r.artists.length
+      return out
+    }
+
+    async function runWithPluginLog<T>(
+      scopeTag: string,
+      meta: Record<string, unknown>,
+      op: OperationContext | undefined,
+      fn: () => Promise<T> | T,
+      opts?: { silentSuccess?: boolean },
+    ): Promise<T> {
+      const startedAt = Date.now()
+      try {
+        const res = await fn()
+        if (!opts?.silentSuccess) {
+          client.log('info', `${scopeTag} 完成`, {
+            ...meta,
+            ...summarizeSafeResult(res),
+            elapsedMs: Date.now() - startedAt,
+          })
+        }
+        return res
+      } catch (err) {
+        const elapsedMs = Date.now() - startedAt
+        const aborted =
+          Boolean(op?.signal?.aborted) ||
+          (err instanceof Error &&
+            (err.name === 'AbortError' || /abort|cancel/i.test(err.message)))
+        const errCode = err instanceof KgApiError ? err.code : aborted ? 'ABORTED' : 'ERROR'
+        const message = err instanceof Error ? err.message : String(err)
+        client.log(aborted ? 'warn' : 'error', `${scopeTag} ${aborted ? '已取消' : '失败'}`, {
+          ...meta,
+          code: errCode,
+          message,
+          elapsedMs,
+        })
+        throw err
+      }
+    }
+
     // ==================== 5. Register Provider (`kg`) ====================
     ctx.effects.add(
       ctx.providers.register(PROVIDER_ID, {
         tracks: {
-          suggest: async (query, op) => {
-            const tips = await catalogApi.getSearchTips(query, op)
-            return [
-              ...tips.songs.map((s) => (s.artist.name ? `${s.name} - ${s.artist.name}` : s.name)),
-              ...tips.artists.map((a) => a.name),
-              ...tips.albums.map((al) => (al.artist.name ? `${al.name} - ${al.artist.name}` : al.name)),
-              ...tips.playlists.map((p) => p.name),
-            ].slice(0, 12)
-          },
-          hotSearch: async (op) => {
-            const list = await catalogApi.getHotSearch(op)
-            return list.map((x) => x.keyword)
-          },
-          search: (req, op) =>
-            catalogApi.searchTracks(req.query, req.cursor, req.limit ?? 30, op),
-          resolve: (resource, quality, op) =>
-            playbackApi.resolveTrack(
-              resource,
-              typeof quality === 'string' ? quality : (quality as any)?.quality,
+          suggest: (query, op) =>
+            runWithPluginLog(
+              '[provider:tracks.suggest]',
+              { query: String(query || '').slice(0, 60) },
               op,
-              (fault) => ctx.playback.failure(fault),
+              async () => {
+                const tips = await catalogApi.getSearchTips(query, op)
+                return [
+                  ...tips.songs.map((s) => (s.artist.name ? `${s.name} - ${s.artist.name}` : s.name)),
+                  ...tips.artists.map((a) => a.name),
+                  ...tips.albums.map((al) =>
+                    al.artist.name ? `${al.name} - ${al.artist.name}` : al.name,
+                  ),
+                  ...tips.playlists.map((p) => p.name),
+                ].slice(0, 12)
+              },
+              { silentSuccess: true },
             ),
-          lyrics: (resource, op) => playbackApi.getLyrics(resource, op),
-          artwork: (resource, op) => playbackApi.getArtworkUrl(resource, op, 480),
+          hotSearch: (op) =>
+            runWithPluginLog('[provider:tracks.hotSearch]', {}, op, async () => {
+              const list = await catalogApi.getHotSearch(op)
+              return list.map((x) => x.keyword)
+            }),
+          search: (req, op) =>
+            runWithPluginLog(
+              '[provider:tracks.search]',
+              { query: req.query, cursor: req.cursor || '1', limit: req.limit ?? 30 },
+              op,
+              () => catalogApi.searchTracks(req.query, req.cursor, req.limit ?? 30, op),
+            ),
+          resolve: (resource, quality, op) => {
+            const desiredQuality =
+              typeof quality === 'string' ? quality : (quality as any)?.quality
+            return runWithPluginLog(
+              '[provider:tracks.resolve]',
+              { id: resource.id, desiredQuality: desiredQuality || 'auto' },
+              op,
+              () =>
+                playbackApi.resolveTrack(resource, desiredQuality, op, (fault) =>
+                  ctx.playback.failure(fault),
+                ),
+            )
+          },
+          lyrics: (resource, op) =>
+            runWithPluginLog('[provider:tracks.lyrics]', { id: resource.id }, op, () =>
+              playbackApi.getLyrics(resource, op),
+            ),
+          artwork: (resource, op) =>
+            runWithPluginLog(
+              '[provider:tracks.artwork]',
+              { id: resource.id },
+              op,
+              () => playbackApi.getArtworkUrl(resource, op, 480),
+              { silentSuccess: true },
+            ),
           artworkHires: (resource, req, op) =>
-            playbackApi.getHiresArtworkUrl(resource, req || {}, op),
+            runWithPluginLog(
+              '[provider:tracks.artworkHires]',
+              { id: resource.id },
+              op,
+              () => playbackApi.getHiresArtworkUrl(resource, req || {}, op),
+              { silentSuccess: true },
+            ),
         },
         playlists: {
-          categories: (op) => playlistApi.getCategories(op),
-          list: (categoryRef, cursor, op) =>
-            playlistApi.listPlaylists(categoryRef, cursor, op, 30),
-          search: (req, op) =>
-            catalogApi.searchPlaylists(req.query, req.cursor, req.limit ?? 30, op),
-          get: (resource, cursor, op) =>
-            playlistApi.getPlaylistContentPage(
-              resource.id,
-              typeof cursor === 'string' ? cursor : (cursor as any)?.cursor,
-              op,
+          categories: (op) =>
+            runWithPluginLog('[provider:playlists.categories]', {}, op, () =>
+              playlistApi.getCategories(op),
             ),
+          list: (categoryRef, cursor, op) =>
+            runWithPluginLog(
+              '[provider:playlists.list]',
+              { categoryId: categoryRef?.id || 'all', cursor: cursor || '1' },
+              op,
+              () => playlistApi.listPlaylists(categoryRef, cursor, op, 30),
+            ),
+          search: (req, op) =>
+            runWithPluginLog(
+              '[provider:playlists.search]',
+              { query: req.query, cursor: req.cursor || '1', limit: req.limit ?? 30 },
+              op,
+              () => catalogApi.searchPlaylists(req.query, req.cursor, req.limit ?? 30, op),
+            ),
+          get: (resource, cursor, op) => {
+            const cur = typeof cursor === 'string' ? cursor : (cursor as any)?.cursor
+            return runWithPluginLog(
+              '[provider:playlists.get]',
+              { id: resource.id, cursor: cur || '1' },
+              op,
+              () => playlistApi.getPlaylistContentPage(resource.id, cur, op),
+            )
+          },
         },
         charts: {
-          list: (op) => catalogApi.getCharts(op),
-          getTracks: (resource, cursor, op) =>
-            catalogApi.getChartTracks(
-              resource.id,
-              typeof cursor === 'string' ? cursor : (cursor as any)?.cursor,
+          list: (op) =>
+            runWithPluginLog('[provider:charts.list]', {}, op, () => catalogApi.getCharts(op)),
+          getTracks: (resource, cursor, op) => {
+            const cur = typeof cursor === 'string' ? cursor : (cursor as any)?.cursor
+            return runWithPluginLog(
+              '[provider:charts.getTracks]',
+              { id: resource.id, cursor: cur || '1' },
               op,
-            ),
+              () => catalogApi.getChartTracks(resource.id, cur, op),
+            )
+          },
         },
       }),
     )
@@ -965,66 +1148,80 @@ export default definePlugin(async (ctx) => {
         },
 
         history: {
-          async list(account, request, op) {
-            return listeningService.fetchAccountHistoryPage(request?.cursor, op, {
-              accountScoped: true,
-              connectionId: account.id,
-            })
-          },
+          list: (account, request, op) =>
+            runWithPluginLog(
+              '[account:history.list]',
+              { connectionId: account.id, cursor: request?.cursor || '1' },
+              op,
+              () =>
+                listeningService.fetchAccountHistoryPage(request?.cursor, op, {
+                  accountScoped: true,
+                  connectionId: account.id,
+                }),
+            ),
         },
 
-        async profile(account, op) {
-          const { profile } = await authManager.bindSessionToConnection(
-            account.id,
-            account.credential,
-            op,
-          )
-          recommendService.invalidate()
-          cachedUserPlaylists = []
-          cachedListeningReport = undefined
-          cachedCloudSummary = undefined
-          void ctx.entries.invalidate().catch(() => {})
-          return profile
-        },
+        profile: (account, op) =>
+          runWithPluginLog('[account:profile]', { connectionId: account.id }, op, async () => {
+            const { profile } = await authManager.bindSessionToConnection(
+              account.id,
+              account.credential,
+              op,
+            )
+            recommendService.invalidate()
+            cachedUserPlaylists = []
+            cachedListeningReport = undefined
+            cachedCloudSummary = undefined
+            void ctx.entries.invalidate().catch(() => {})
+            return profile
+          }),
 
-        async validate(account, op) {
-          return authManager.validateConnection(account.id, account.credential, op)
-        },
+        validate: (account, op) =>
+          runWithPluginLog('[account:validate]', { connectionId: account.id }, op, () =>
+            authManager.validateConnection(account.id, account.credential, op),
+          ),
 
-        async logout(account, op) {
-          stopStandaloneReloginPolling()
-          standaloneReloginOpen = false
-          standaloneReloginPending = null
-          await authManager.removeConnection(account.id)
-          recommendService.invalidate()
-          playlistApi.invalidatePlaylistCache()
-          cachedUserPlaylists = []
-          lastPlaylistsSyncAt = 0
-          cachedListeningReport = undefined
-          lastReportSyncAt = 0
-          cachedCloudSummary = undefined
-          lastCloudSyncAt = 0
-          void radioController.stop(false, op).catch(() => {})
-          void ctx.entries.invalidate().catch(() => {})
-        },
+        logout: (account, op) =>
+          runWithPluginLog('[account:logout]', { connectionId: account.id }, op, async () => {
+            stopStandaloneReloginPolling()
+            standaloneReloginOpen = false
+            standaloneReloginPending = null
+            await authManager.removeConnection(account.id)
+            recommendService.invalidate()
+            playlistApi.invalidatePlaylistCache()
+            cachedUserPlaylists = []
+            lastPlaylistsSyncAt = 0
+            cachedListeningReport = undefined
+            lastReportSyncAt = 0
+            cachedCloudSummary = undefined
+            lastCloudSyncAt = 0
+            void radioController.stop(false, op).catch(() => {})
+            void ctx.entries.invalidate().catch(() => {})
+          }),
       }),
     )
 
     // ==================== 7. Register Importer (`kg-playlist`) & Lyric Converter (`kg-krc`) ====================
     ctx.effects.add(
       ctx.playlistImporters.register(IMPORTER_ID, {
-        async getTracks(request, op) {
-          const parsedId = await playlistApi.parsePlaylistInput(request.value, op)
-          const page = Math.max(1, Number.parseInt(request.cursor || '1', 10) || 1)
-          const limit = Math.max(1, Math.min(100, Number(request.limit) || 100))
-          const res = await playlistApi.fetchPlaylistPage(parsedId, page, limit, op)
-          return {
-            items: res.tracks.map((t) => toSdkTrackItem(t)),
-            ...(res.total > 0 ? { totalEstimate: res.total } : {}),
-            ...(res.hasMore ? { nextCursor: String(page + 1) } : {}),
-            ...(res.summary ? { name: res.summary.name } : {}),
-          }
-        },
+        getTracks: (request, op) =>
+          runWithPluginLog(
+            '[importer:kg-playlist]',
+            { cursor: request.cursor || '1', limit: request.limit ?? 100 },
+            op,
+            async () => {
+              const parsedId = await playlistApi.parsePlaylistInput(request.value, op)
+              const page = Math.max(1, Number.parseInt(request.cursor || '1', 10) || 1)
+              const limit = Math.max(1, Math.min(100, Number(request.limit) || 100))
+              const res = await playlistApi.fetchPlaylistPage(parsedId, page, limit, op)
+              return {
+                items: res.tracks.map((t) => toSdkTrackItem(t)),
+                ...(res.total > 0 ? { totalEstimate: res.total } : {}),
+                ...(res.hasMore ? { nextCursor: String(page + 1) } : {}),
+                ...(res.summary ? { name: res.summary.name } : {}),
+              }
+            },
+          ),
       }),
     )
 
@@ -1179,7 +1376,17 @@ export default definePlugin(async (ctx) => {
       id: string,
       handler: (input: TIn, op: OperationContext) => Promise<TOut> | TOut,
     ) {
-      ctx.effects.add(ctx.actions.register(id, handler as any))
+      const silentSuccess = SILENT_SUCCESS_ACTIONS.has(id)
+      ctx.effects.add(
+        ctx.actions.register(id, ((input: TIn, op: OperationContext) =>
+          runWithPluginLog(
+            `[action:${id}]`,
+            summarizeSafeInput(input),
+            op,
+            () => handler(input, op),
+            { silentSuccess },
+          )) as any),
+      )
     }
 
     async function replaceAndPlayRefs(
@@ -1325,23 +1532,39 @@ export default definePlugin(async (ctx) => {
 
     registerAction('album.list', async (input, op) => {
       const song = input?.song || input?.songInfo || input || {}
-      const albumId = String(
-        song?.albumId ||
-          song?.album_id ||
-          song?.metadata?.album?.id ||
-          getCachedTrackByHash(String(song?.hash || song?.songmid || ''))?.albumId ||
+      const fallbackHash = String(
+        input?.hash ||
+          song?.hash ||
+          song?.songmid ||
+          song?.ref?.id ||
+          song?.pluginResource?.id ||
           '',
       ).trim()
-      if (!albumId || albumId === '0') return { list: [], total: 0 }
+      const albumId = String(
+        input?.albumId ||
+          input?.id ||
+          song?.albumId ||
+          song?.album_id ||
+          song?.albumMid ||
+          song?.metadata?.album?.id ||
+          getCachedTrackByHash(fallbackHash)?.albumId ||
+          '',
+      ).trim()
+      if ((!albumId || albumId === '0') && !fallbackHash) {
+        return { list: [], tracks: [], total: 0 }
+      }
       const detail = await catalogApi.getAlbumDetail(
         albumId,
         op,
         Number(input?.page) || 1,
         Number(input?.limit) || 50,
+        fallbackHash,
       )
+      const items = detail.tracks.map((t) => toSdkTrackItem(t))
       return {
         album: detail.album,
-        list: detail.tracks.map((t) => toSdkTrackItem(t)),
+        list: items,
+        tracks: items,
         total: detail.total,
       } as unknown as JsonValue
     })
@@ -1824,7 +2047,14 @@ export default definePlugin(async (ctx) => {
 
     registerAction('hub.exploreAlbum', async (input, op) => {
       const albumId = String(input?.albumId || input?.id || '').trim()
-      const detail = await catalogApi.getAlbumDetail(albumId, op)
+      const fallbackHash = String(input?.hash || input?.trackHash || '').trim()
+      const detail = await catalogApi.getAlbumDetail(
+        albumId,
+        op,
+        Number(input?.page) || 1,
+        Number(input?.limit) || 100,
+        fallbackHash,
+      )
       const serialized = {
         album: detail.album,
         tracks: detail.tracks.map(toHubTrack),
@@ -1835,7 +2065,14 @@ export default definePlugin(async (ctx) => {
 
     registerAction('hub.fetchAlbumDetail', async (input, op) => {
       const albumId = String(input?.albumId || input?.id || '').trim()
-      const detail = await catalogApi.getAlbumDetail(albumId, op)
+      const fallbackHash = String(input?.hash || input?.trackHash || '').trim()
+      const detail = await catalogApi.getAlbumDetail(
+        albumId,
+        op,
+        Number(input?.page) || 1,
+        Number(input?.limit) || 100,
+        fallbackHash,
+      )
       return {
         album: detail.album,
         tracks: detail.tracks.map(toHubTrack),
@@ -1883,7 +2120,14 @@ export default definePlugin(async (ctx) => {
     registerAction('hub.deleteKgPlaylist', async (input, op) => {
       const listid = Number(input?.listid || 0)
       await libraryApi.deletePlaylist(listid, op)
-      await refreshHubState(op, {}, { forcePlaylists: true }).catch(() => {})
+      cachedUserPlaylists = cachedUserPlaylists.filter((p) => p.listid !== listid)
+      lastPlaylistsSyncAt = 0
+      playlistApi.invalidatePlaylistCache()
+      await refreshHubState(
+        op,
+        { kgPlaylists: cachedUserPlaylists },
+        { forcePlaylists: true },
+      ).catch(() => {})
       return { ok: true }
     })
 
@@ -1928,110 +2172,124 @@ export default definePlugin(async (ctx) => {
     })
 
     // ==================== 10. Register 5 Named AI Tools (`kg_*`) ====================
-    ctx.effects.add(
-      ctx.aiTools.register('ai.daily', async (input: any, op) => {
-        const section = String(input?.section || 'all')
-        const limit = Math.min(30, Math.max(1, Number(input?.limit) || 10))
-        const sess = await authManager.getActiveSession()
+    function registerAiTool(
+      id: string,
+      handler: (input: any, op: OperationContext) => Promise<JsonObject>,
+    ) {
+      ctx.effects.add(
+        ctx.aiTools.register(id, (input: any, op) =>
+          runWithPluginLog(`[aiTool:${id}]`, summarizeSafeInput(input), op, () =>
+            handler(input, op),
+          ),
+        ),
+      )
+    }
 
-        const [daily, radar, newSongs, hot] = await Promise.all([
-          (section === 'all' || section === 'daily') && sess
-            ? recommendService.fetchDailyRecommend(op).catch(() => [])
-            : Promise.resolve([]),
-          section === 'all' || section === 'radar'
-            ? recommendService.fetchStyleRadar(op).catch(() => [])
-            : Promise.resolve([]),
-          section === 'all' || section === 'new'
-            ? recommendService.fetchNewSongs(0, op, limit).catch(() => [])
-            : Promise.resolve([]),
-          section === 'all' || section === 'hot'
-            ? catalogApi.getHotSearch(op).catch(() => [])
-            : Promise.resolve([]),
-        ])
+    registerAiTool('ai.daily', async (input: any, op) => {
+      const section = String(input?.section || 'all')
+      const limit = Math.min(30, Math.max(1, Number(input?.limit) || 10))
+      const sess = await authManager.getActiveSession()
 
-        const fmt = (list: any[]) =>
-          list.slice(0, limit).map((t) => ({
-            hash: t.hash,
-            title: t.title,
-            artist: t.artists.map((a: any) => a.name).join('、'),
-            album: t.albumTitle,
-          }))
+      const [daily, radar, newSongs, hot] = await Promise.all([
+        (section === 'all' || section === 'daily') && sess
+          ? recommendService.fetchDailyRecommend(op).catch(() => [])
+          : Promise.resolve([]),
+        section === 'all' || section === 'radar'
+          ? recommendService.fetchStyleRadar(op).catch(() => [])
+          : Promise.resolve([]),
+        section === 'all' || section === 'new'
+          ? recommendService.fetchNewSongs(0, op, limit).catch(() => [])
+          : Promise.resolve([]),
+        section === 'all' || section === 'hot'
+          ? catalogApi.getHotSearch(op).catch(() => [])
+          : Promise.resolve([]),
+      ])
 
-        return {
-          signedIn: Boolean(sess),
-          ...(daily.length ? { dailyRecommend: fmt(daily) } : {}),
-          ...(radar.length ? { styleRadar: fmt(radar) } : {}),
-          ...(newSongs.length ? { newSongs: fmt(newSongs) } : {}),
-          ...(hot.length ? { hotSearch: hot.slice(0, limit) } : {}),
-        } as unknown as JsonObject
-      }),
-    )
+      const fmt = (list: any[]) =>
+        list.slice(0, limit).map((t) => ({
+          hash: t.hash,
+          title: t.title,
+          artist: t.artists.map((a: any) => a.name).join('、'),
+          album: t.albumTitle,
+        }))
 
-    ctx.effects.add(
-      ctx.aiTools.register('ai.radio', async (input: any, op) => {
-        const action = String(input?.action || 'start')
-        if (action === 'status') {
-          return radioController.getSnapshot() as unknown as JsonObject
-        }
-        if (action === 'stop') {
-          return (await radioController.stop(true, op)) as unknown as JsonObject
-        }
-        const mode: 'fm' | 'ai' | 'current' =
-          input?.mode === 'ai' ? 'ai' : input?.mode === 'current' ? 'current' : 'fm'
-        return (await radioController.start(mode, op)) as unknown as JsonObject
-      }),
-    )
+      return {
+        signedIn: Boolean(sess),
+        ...(daily.length ? { dailyRecommend: fmt(daily) } : {}),
+        ...(radar.length ? { styleRadar: fmt(radar) } : {}),
+        ...(newSongs.length ? { newSongs: fmt(newSongs) } : {}),
+        ...(hot.length ? { hotSearch: hot.slice(0, limit) } : {}),
+      } as unknown as JsonObject
+    })
 
-    ctx.effects.add(
-      ctx.aiTools.register('ai.artist', async (input: any, op) => {
-        const keyword = String(input?.keyword || '').trim()
-        const limit = Math.min(30, Math.max(1, Number(input?.limit) || 10))
-        const detail = await catalogApi.getArtistDetail(keyword, op, limit)
-        return {
-          artist: detail.artist,
-          topTracks: detail.topTracks.slice(0, limit).map((t) => ({
-            hash: t.hash,
-            title: t.title,
-            artist: t.artists.map((a) => a.name).join('、'),
-            album: t.albumTitle,
-          })),
-          albums: detail.albums.slice(0, 10),
-        } as unknown as JsonObject
-      }),
-    )
+    registerAiTool('ai.radio', async (input: any, op) => {
+      const action = String(input?.action || 'start')
+      if (action === 'status') {
+        return radioController.getSnapshot() as unknown as JsonObject
+      }
+      if (action === 'stop') {
+        return (await radioController.stop(true, op)) as unknown as JsonObject
+      }
+      const mode: 'fm' | 'ai' | 'current' =
+        input?.mode === 'ai' ? 'ai' : input?.mode === 'current' ? 'current' : 'fm'
+      return (await radioController.start(mode, op)) as unknown as JsonObject
+    })
 
-    ctx.effects.add(
-      ctx.aiTools.register('ai.syncLikes', async (input: any, op) => {
-        const removeStale = Boolean(input?.removeStale)
-        const res = await syncService.syncKgFavoritesToLocal(removeStale, op)
-        return res as unknown as JsonObject
-      }),
-    )
+    registerAiTool('ai.artist', async (input: any, op) => {
+      const keyword = String(input?.keyword || '').trim()
+      const limit = Math.min(30, Math.max(1, Number(input?.limit) || 10))
+      const detail = await catalogApi.getArtistDetail(keyword, op, limit)
+      return {
+        artist: detail.artist,
+        topTracks: detail.topTracks.slice(0, limit).map((t) => ({
+          hash: t.hash,
+          title: t.title,
+          artist: t.artists.map((a) => a.name).join('、'),
+          album: t.albumTitle,
+        })),
+        albums: detail.albums.slice(0, 10),
+      } as unknown as JsonObject
+    })
 
-    ctx.effects.add(
-      ctx.aiTools.register('ai.listeningReport', async (input: any, op) => {
-        const limit = Math.min(30, Math.max(1, Number(input?.limit) || 10))
-        const report = await listeningService.fetchListeningReport(
-          cachedUserPlaylists.length,
-          op,
-        )
-        return {
-          level: report.level,
-          totalMinutes: report.totalMinutes,
-          todayMinutes: report.todayMinutes,
-          topArtistName: report.topArtistName || null,
-          recentTracks: report.recentTracks.slice(0, limit).map((t) => ({
-            hash: t.hash,
-            title: t.title,
-            artist: t.artist,
-          })),
-          rankTracks: report.rankTracks.slice(0, limit).map((t) => ({
-            hash: t.hash,
-            title: t.title,
-            artist: t.artist,
-            playCount: t.playCount || null,
-          })),
-        } as unknown as JsonObject
-      }),
-    )
+    registerAiTool('ai.syncLikes', async (input: any, op) => {
+      const removeStale = Boolean(input?.removeStale)
+      const res = await syncService.syncKgFavoritesToLocal(removeStale, op)
+      return res as unknown as JsonObject
+    })
+
+    registerAiTool('ai.listeningReport', async (input: any, op) => {
+      const limit = Math.min(30, Math.max(1, Number(input?.limit) || 10))
+      const report = await listeningService.fetchListeningReport(
+        cachedUserPlaylists.length,
+        op,
+      )
+      return {
+        level: report.level,
+        totalMinutes: report.totalMinutes,
+        todayMinutes: report.todayMinutes,
+        topArtistName: report.topArtistName || null,
+        recentTracks: report.recentTracks.slice(0, limit).map((t) => ({
+          hash: t.hash,
+          title: t.title,
+          artist: t.artist,
+        })),
+        rankTracks: report.rankTracks.slice(0, limit).map((t) => ({
+          hash: t.hash,
+          title: t.title,
+          artist: t.artist,
+          playCount: t.playCount || null,
+        })),
+      } as unknown as JsonObject
+    })
+
+    const bootSession = await authManager.getActiveSession().catch(() => null)
+    const bootDevice = client.getDevice()
+    client.log('info', '[boot] 酷狗音乐插件 v1.0.1 已激活就绪', {
+      providerId: PROVIDER_ID,
+      signedIn: Boolean(bootSession),
+      userid: bootSession?.userid || '',
+      vipLevel: bootSession?.vipLevel || 'FREE',
+      dfidReady: Boolean(bootDevice?.dfid && bootDevice.dfid !== '-'),
+      dfidVerified: Boolean(bootDevice?.dfidVerified),
+    })
 })

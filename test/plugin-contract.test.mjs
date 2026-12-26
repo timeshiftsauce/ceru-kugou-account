@@ -423,7 +423,7 @@ test('1. Artifact & Manifest: strict kg provider/account IDs, 8 qualities, Vue v
   try {
     const snap = harness.core.snapshot()
     assert.equal(snap.manifest.id, 'ceru.kugou-account')
-    assert.equal(snap.manifest.version, '1.0.0')
+    assert.equal(snap.manifest.version, '1.0.1')
     assert.equal(snap.manifest.manifestVersion, 3)
 
     // Strict platform ID requirement: must be `kg`
@@ -573,6 +573,10 @@ test('3. Live KuGou (kg) Track Search, SmartBox 4-Category Tips & Hot Search', a
     assert.equal(first.metadata.hash, first.ref.id)
     assert.ok(Array.isArray(first.metadata.qualities) && first.metadata.qualities.includes('128k'))
     assert.ok(
+      searchPage.items.some((it) => it.metadata?.qualities?.includes('master')),
+      'Live KuGou search for 周杰伦 晴天 must enrich viper_clear -> master quality!',
+    )
+    assert.ok(
       typeof first.metadata.artworkUrl === 'string' && first.metadata.artworkUrl.startsWith('https://'),
       'Search results must carry HTTPS artworkUrl',
     )
@@ -645,7 +649,7 @@ test('5. Live KuGou Playback Resolve, KRC Lyrics, Zero-Network artworkHires & St
   const code = await readFile(ARTIFACT_PATH, 'utf8')
   const harness = await createPluginHarness(code, { allowTrialFallback: true })
   try {
-    // Verify real dfid bootstrap persisted in `kg.deviceIds.v1`
+    // Verify real dfid bootstrap persisted in `kg.deviceIds.v2` with `dfidVerified === true`
     const searchPage = await harness.core.invokeProvider('kg', 'tracks.search', [
       {
         query: 'G.E.M.邓紫棋 泡沫',
@@ -655,8 +659,9 @@ test('5. Live KuGou Playback Resolve, KRC Lyrics, Zero-Network artworkHires & St
       },
     ])
     assert.ok(searchPage.items.length > 0)
-    const savedDev = harness.storageMap.get('kg.deviceIds.v1')
+    const savedDev = harness.storageMap.get('kg.deviceIds.v2')
     assert.ok(savedDev && savedDev.dfid && savedDev.dfid !== '-', 'Real dfid must be bootstrapped and saved')
+    assert.equal(savedDev.dfidVerified, true, 'dfid must be genuinely registered via r_register_dev RSA')
 
     // Test stateless track ref (simulating Host `toAppTrack` stripping `ref.data`!)
     const track = searchPage.items[0]
@@ -1555,3 +1560,310 @@ test('10. v1.0.0 Resilience Regression: 12h Proactive & Reactive Token Renewal, 
     await deniedHarness.dispose()
   }
 })
+
+test('11. v1.0.1 Desktop Bugfix Regression: Master/Atmos Enrichment, Pure-JS RSA DeletePlaylist & Binary Cloud Disk, Live Artist/Album Real Titles, and Observability Logs', async () => {
+  const code = await readFile(ARTIFACT_PATH, 'utf8')
+
+  // 11A. Live Artist (`林俊杰` 1574) & Live Album (`JJ陆` 963179) + Stateless Hash Album Lookup + 8-Tier Master Enrichment
+  const liveHarness = await createPluginHarness(code)
+  try {
+    // 1. Live search for `周深 小美满` must enrich `viper_clear -> master` (> 50 MB) and `viper_atmos -> atmos`
+    const deepSearch = await liveHarness.core.invokeProvider('kg', 'tracks.search', [
+      { query: '周深 小美满', kinds: ['track'], filters: {}, limit: 5 },
+    ])
+    const masterTrack = deepSearch.items.find(
+      (it) => it.metadata?.qualities?.includes('master') && it.metadata?.qualities?.includes('atmos'),
+    )
+    assert.ok(masterTrack, 'Live search for 周深 小美满 must enrich both master (viper_clear) and atmos (viper_atmos)')
+    assert.ok(
+      Number(masterTrack.metadata.qualitySizes?.master || 0) > 40 * 1024 * 1024,
+      `Expected master file size > 40MB (192kHz/24bit FLAC), got ${masterTrack.metadata.qualitySizes?.master}`,
+    )
+
+    // 2. Live Artist `林俊杰` (`1574`) must never produce `未知歌曲` and must parse real durations
+    const artistRes = await liveHarness.core.invokeAction('hub.fetchArtistDetail', {
+      idOrKeyword: '1574',
+    })
+    assert.match(artistRes.artist.name, /林俊杰/)
+    assert.ok(artistRes.topTracks.length >= 10, 'Artist 1574 must return >= 10 top tracks')
+    const unknownArtistSongs = artistRes.topTracks.filter(
+      (t) => !t.title || t.title === '未知歌曲',
+    )
+    assert.equal(
+      unknownArtistSongs.length,
+      0,
+      `Artist topTracks must have zero 未知歌曲, got: ${JSON.stringify(unknownArtistSongs)}`,
+    )
+    assert.ok(
+      artistRes.topTracks.every((t) => Number(t.durationMs) > 30_000),
+      'Artist topTracks must carry real millisecond durations (> 30s)',
+    )
+
+    // 3. Live Album `JJ陆` (`963179`) must return real track titles & durations
+    const albumRes = await liveHarness.core.invokeAction('hub.fetchAlbumDetail', {
+      albumId: '963179',
+    })
+    assert.match(albumRes.album.title, /JJ陆/)
+    assert.ok(albumRes.tracks.length >= 10, `Expected >= 10 tracks in JJ陆, got ${albumRes.tracks.length}`)
+    assert.equal(
+      albumRes.tracks.filter((t) => !t.title || t.title === '未知歌曲').length,
+      0,
+      'Album tracks must have zero 未知歌曲',
+    )
+    assert.ok(
+      albumRes.tracks.every((t) => Number(t.durationMs) > 30_000),
+      'Album tracks must carry real millisecond durations',
+    )
+
+    // 4. Stateless `album.list` with ONLY a 32-hex track `hash` (no `albumId`) must auto-resolve album via `/v2/get_res_privilege/lite`!
+    const sampleAlbumTrackHash = albumRes.tracks[0].hash
+    const freshStatelessHarness = await createPluginHarness(code)
+    try {
+      const resolvedByHashOnly = await freshStatelessHarness.core.invokeAction('album.list', {
+        song: { hash: sampleAlbumTrackHash },
+      })
+      assert.ok(
+        Array.isArray(resolvedByHashOnly.list) && resolvedByHashOnly.list.length >= 10,
+        'album.list with only song.hash must resolve albumId and return full track list',
+      )
+      assert.equal(resolvedByHashOnly.tracks.length, resolvedByHashOnly.list.length)
+    } finally {
+      await freshStatelessHarness.dispose()
+    }
+  } finally {
+    await liveHarness.dispose()
+  }
+
+  // 11B. Pure-JS RSA `EME-PKCS1-v1_5` DeletePlaylist, Raw Binary Cloud Disk Body, Master Silent-MP3 Downgrade Guard & Console Logs
+  const CLOUD_HASH = 'ABCDEF0123456789ABCDEF0123456789'
+  const MASTER_HASH = 'FEDCBA9876543210FEDCBA9876543210'
+  let capturedDeleteUrl = ''
+  let capturedCloudUrl = ''
+  let capturedCloudBody = null
+  let deleted35 = false
+
+  const session11 = {
+    connectionId: 'conn-11-desktop',
+    boundPlatformId: '66001#conn-11-',
+    userid: '66001',
+    token: 'KG_SECRET_DESKTOP_TOKEN_11',
+    vipToken: 'KG_SECRET_VIP_TOKEN_11',
+    vipType: 6,
+    nickname: '桌面端回归测试号',
+    vipLevel: 'SVIP',
+    loginType: 'qr',
+    tokenCreatedAt: Math.floor(Date.now() / 1000) - 60,
+    updatedAt: Date.now(),
+  }
+
+  const sandboxHarness = await createPluginHarness(
+    code,
+    {},
+    {
+      initialAccountConnection: { connectionId: 'conn-11-desktop', expired: false },
+      initialVault: [['conn-11-desktop', { kind: 'credential', id: 'cred-11-desktop' }]],
+      initialStorage: [['kg.sessions.v1', { list: [session11] }]],
+      httpHandler: async (req) => {
+        if (req.url.includes('/risk/v3/r_register_dev')) {
+          const buf = Buffer.from(
+            JSON.stringify({ status: 1, error_code: 0, data: { dfid: '2TpTiB14CWVu0JDQwZ27HJZY' } }),
+            'utf8',
+          )
+          return { status: 200, headers: {}, body: Uint8Array.from(buf).buffer }
+        }
+        if (req.url.includes('/v7/get_all_list')) {
+          const lists = [
+            { listid: 2, name: '我喜欢', count: 5, sort: -1, list_create_userid: 66001 },
+            ...(deleted35
+              ? []
+              : [{ listid: 35, name: '待删除测试歌单', count: 3, list_create_userid: 66001 }]),
+          ]
+          return {
+            status: 200,
+            headers: {},
+            body: { status: 1, error_code: 0, data: { info: lists } },
+          }
+        }
+        if (req.url.includes('/v2/delete_list')) {
+          capturedDeleteUrl = req.url
+          deleted35 = true
+          const buf = Buffer.from(JSON.stringify({ status: 1, error_code: 0, data: {} }), 'utf8')
+          return {
+            status: 200,
+            headers: {},
+            body: Uint8Array.from(buf).buffer,
+          }
+        }
+        if (req.url.includes('mcloudservice.kugou.com/v1/get_list')) {
+          capturedCloudUrl = req.url
+          capturedCloudBody = req.body
+          const cloudResp = {
+            status: 1,
+            error_code: 0,
+            data: {
+              list_count: 1,
+              availble_size: 45 * 1024 * 1024 * 1024,
+              max_size: 50 * 1024 * 1024 * 1024,
+              info: [
+                {
+                  hash: CLOUD_HASH,
+                  filename: '林俊杰 - 江南 (母带珍藏)',
+                  timelen: 267000,
+                  filesize: 118000000,
+                  extname: 'flac',
+                  bitrate: 3520,
+                  mixsongid: 778899,
+                },
+              ],
+            },
+          }
+          // Return real OpenSSL AES-128-CBC binary ciphertext (key = 'kfgcaa' for page 1) to test full binary AES decrypt!
+          const encBuf = encryptKgPlaylistAes(cloudResp, 'kfgcaa')
+          return {
+            status: 200,
+            headers: {},
+            body: Uint8Array.from(encBuf).buffer,
+          }
+        }
+        if (req.url.includes('/v2/get_res_privilege/lite')) {
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              status: 1,
+              error_code: 0,
+              data: [
+                {
+                  hash: CLOUD_HASH,
+                  album_audio_id: 778899,
+                  album_id: '963179',
+                  relate_goods: [
+                    { hash: CLOUD_HASH, quality: '128', info: { filesize: 4200000 } },
+                    { hash: MASTER_HASH, quality: 'viper_clear', info: { filesize: 121810663 } },
+                  ],
+                },
+              ],
+            },
+          }
+        }
+        if (req.url.includes('/v6/priv_url')) {
+          // Simulate `/v6/priv_url` unavailable so playback cascades to `/v5/url`
+          return { status: 200, headers: {}, body: { status: 0, error_code: 20001 } }
+        }
+        if (req.url.includes('/v5/url')) {
+          // Standard pid=2 silently returns a 128k MP3 for `quality=viper_clear`, while Concept VIP pid=411 returns real FLAC master!
+          if (req.url.includes('quality=viper_clear') && req.url.includes('pid=2')) {
+            return {
+              status: 200,
+              headers: {},
+              body: {
+                status: 1,
+                extName: 'mp3',
+                bitRate: 128000,
+                fileSize: 4200000,
+                timeLength: 267,
+                url: ['https://trackercdn.kugou.com/fake_silent_128_downgrade.mp3'],
+              },
+            }
+          }
+          if (req.url.includes('quality=viper_clear') && req.url.includes('pid=411')) {
+            return {
+              status: 200,
+              headers: {},
+              body: {
+                status: 1,
+                extName: 'flac',
+                bitRate: 3611000,
+                fileSize: 121810663,
+                timeLength: 267,
+                url: ['https://trackercdn.kugou.com/real_viper_clear_master.flac'],
+              },
+            }
+          }
+        }
+        return { status: 200, headers: {}, body: { status: 1, error_code: 0, data: {} } }
+      },
+    },
+  )
+
+  try {
+    // 1. Delete playlist inside NodePluginSandbox (`compat/crypto` environment!) -> Zero `Unsupported RSA padding`!
+    const beforeHub = await sandboxHarness.core.invokeAction('hub.state', {
+      activeTab: 'library',
+      force: true,
+    })
+    assert.equal(beforeHub.kgPlaylists.length, 2)
+
+    const delRes = await sandboxHarness.core.invokeAction('hub.deleteKgPlaylist', { listid: 35 })
+    assert.equal(delRes.ok, true)
+    const delUrlObj = new URL(capturedDeleteUrl)
+    assert.match(
+      delUrlObj.searchParams.get('p') || '',
+      /^[0-9A-F]{256}$/,
+      'deletePlaylist must pass 1024-bit RSA PKCS#1 v1.5 uppercase hex parameter p',
+    )
+
+    const afterHub = await sandboxHarness.core.invokeAction('hub.state', {
+      activeTab: 'library',
+    })
+    assert.equal(afterHub.kgPlaylists.length, 1, 'Deleted playlist must be immediately removed from hub state')
+
+    // 2. Cloud disk `hub.fetchCloudTracks` sends UTF-8-bijective 16-byte raw AES ciphertext across JSON bridge & decrypts AES response!
+    const cloudRes = await sandboxHarness.core.invokeAction('hub.fetchCloudTracks', {
+      page: 1,
+      pagesize: 30,
+    })
+    assert.equal(cloudRes.count, 1)
+    assert.equal(cloudRes.tracks.length, 1)
+    assert.equal(cloudRes.tracks[0].title, '江南 (母带珍藏)')
+    assert.ok(
+      cloudRes.tracks[0].qualities.includes('master'),
+      'Cloud disk tracks must enrich viper_clear -> master quality',
+    )
+    const cloudUrlObj = new URL(capturedCloudUrl)
+    assert.match(
+      cloudUrlObj.searchParams.get('p') || '',
+      /^[0-9A-F]{256}$/,
+      'fetchCloudDrive must pass 1024-bit RSA PKCS#1 v1.5 uppercase hex parameter p',
+    )
+    assert.equal(typeof capturedCloudBody, 'string', 'Cloud body crosses JSON RPC bridge as bijective UTF-8 string')
+    const wireBytes = Buffer.from(capturedCloudBody, 'utf8')
+    assert.equal(wireBytes.length, 16, 'Axios wire bytes must be exact 16-byte single-block AES ciphertext')
+    const md5Key = createHash('md5').update('kfgcaa', 'utf8').digest('hex')
+    const decipher = createDecipheriv(
+      'aes-128-cbc',
+      Buffer.from(md5Key.slice(0, 16), 'utf8'),
+      Buffer.from(md5Key.slice(16, 32), 'utf8'),
+    )
+    const decryptedWireJson = Buffer.concat([decipher.update(wireBytes), decipher.final()]).toString('utf8')
+    assert.equal(decryptedWireJson, '{"page":1}', 'Wire bytes must OpenSSL-decrypt to exact {"page":1}')
+
+    // 3. `tracks.resolve` for `master` rejects silent 128kbps MP3 downgrade on pid=2 and obtains genuine FLAC master via pid=411!
+    const masterResolved = await sandboxHarness.core.invokeProvider('kg', 'tracks.resolve', [
+      { scope: 'provider', providerId: 'kg', kind: 'track', id: CLOUD_HASH },
+      'master',
+    ])
+    assertResolveResult(masterResolved)
+    assert.equal(masterResolved.ok, true)
+    assert.equal(masterResolved.url, 'https://trackercdn.kugou.com/real_viper_clear_master.flac')
+
+    // 4. Verify rich observability logs in `$ ~/plugins/酷狗音乐` console (including error logs & zero token leaks!)
+    await assert.rejects(
+      () => sandboxHarness.core.invokeAction('hub.deleteKgPlaylist', { listid: 2 }),
+      /无法删除「我喜欢」/,
+    )
+
+    const allLogsText = JSON.stringify(sandboxHarness.logs)
+    assert.match(allLogsText, /\[boot\] 酷狗音乐插件 v1\.0\.1 已激活就绪/)
+    assert.match(allLogsText, /\[action:hub\.deleteKgPlaylist\] 完成/)
+    assert.match(allLogsText, /\[action:hub\.fetchCloudTracks\] 完成/)
+    assert.match(allLogsText, /\[action:hub\.deleteKgPlaylist\] 失败/)
+    assert.match(allLogsText, /拦截上游高音质静默降级为 MP3/)
+    assert.match(allLogsText, /actualQuality.*master/)
+    assert.doesNotMatch(allLogsText, /KG_SECRET_DESKTOP_TOKEN_11/, 'Plugin logs must never leak user token')
+    assert.doesNotMatch(allLogsText, /KG_SECRET_VIP_TOKEN_11/, 'Plugin logs must never leak user vipToken')
+  } finally {
+    await sandboxHarness.dispose()
+  }
+})
+

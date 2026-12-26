@@ -198,7 +198,9 @@ const likeKgTrackAction = useAction<
 const startRadioAction = useAction<{ mode: 'fm' | 'ai' | 'current'; seedTrack?: any }>('radio.start')
 const stopRadioAction = useAction<{ restore: boolean }>('radio.stop')
 const fetchArtistDetailAction = useAction<{ idOrKeyword: string }, JsonObject>('hub.fetchArtistDetail')
-const fetchAlbumDetailAction = useAction<{ albumId: string }, JsonObject>('hub.fetchAlbumDetail')
+const fetchAlbumDetailAction = useAction<{ albumId: string; hash?: string }, JsonObject>(
+  'hub.fetchAlbumDetail',
+)
 const searchArtistsAlbumsAction = useAction<{ keyword: string }>('hub.searchArtistsAlbums')
 const pullPlaylistToLocalAction = useAction<
   { playlistId: string; name?: string },
@@ -719,7 +721,7 @@ async function openCloudDriveView(inPlace = false) {
     loadingMore: false,
   }
   try {
-    const res = (await fetchCloudTracksAction({ page: 1, pagesize: 50 })) as unknown as KgCloudDriveState
+    const res = (await fetchCloudTracksAction({ page: 1, pagesize: 30 })) as unknown as KgCloudDriveState
     if (cloudDetail.value) {
       cloudDetail.value.count = res.count
       cloudDetail.value.sizeBytes = res.sizeBytes
@@ -746,7 +748,7 @@ async function loadMoreCloudTracks() {
   try {
     const res = (await fetchCloudTracksAction({
       page: nextPage,
-      pagesize: 50,
+      pagesize: 30,
     })) as unknown as KgCloudDriveState
     if (cloudDetail.value) {
       const seen = new Set(cur.tracks.map((t) => t.id))
@@ -829,6 +831,7 @@ async function openArtistDetailView(
 async function openAlbumDetailView(
   seed: {
     id: string
+    hash?: string
     title: string
     artistName?: string
     artistId?: string
@@ -836,7 +839,8 @@ async function openAlbumDetailView(
   },
   opts?: { fromArtist?: boolean; fromTab?: 'library' | 'report' },
 ) {
-  if (!seed.id) return
+  const viewKeyId = String(seed.id || seed.hash || '').trim()
+  if (!viewKeyId) return
   if (opts?.fromTab) {
     saveCurrentStageScroll()
     crossTabOrigin.value = {
@@ -864,7 +868,7 @@ async function openAlbumDetailView(
   artistDetail.value = null
   albumDetail.value = {
     album: {
-      id: seed.id,
+      id: viewKeyId,
       title: seed.title,
       artistName: seed.artistName || '',
       artistId: seed.artistId,
@@ -874,20 +878,24 @@ async function openAlbumDetailView(
     loading: true,
   }
   try {
-    const res = (await fetchAlbumDetailAction({ albumId: seed.id })) as unknown as {
+    const res = (await fetchAlbumDetailAction({
+      albumId: seed.id || '',
+      ...(seed.hash ? { hash: seed.hash } : {}),
+    })) as unknown as {
       album: KgAlbumSummary
       tracks: HubSerializedTrack[]
     }
-    if (albumDetail.value?.album.id === seed.id) {
+    if (albumDetail.value?.album.id === viewKeyId) {
       albumDetail.value.album = {
         ...res.album,
+        id: res.album.id || viewKeyId,
         artworkUrl: res.album.artworkUrl || seed.artworkUrl || '',
       }
       albumDetail.value.tracks = res.tracks || []
       albumDetail.value.loading = false
     }
   } catch (err) {
-    if (albumDetail.value?.album.id === seed.id) albumDetail.value.loading = false
+    if (albumDetail.value?.album.id === viewKeyId) albumDetail.value.loading = false
     notify('error', err)
   }
 }
@@ -1042,7 +1050,7 @@ function openTrackContextMenu(
         id: 'album',
         label: track.albumTitle ? `查看专辑 · ${track.albumTitle}` : '查看专辑',
         icon: markRaw(Disc3),
-        disabled: !track.albumMid,
+        disabled: !track.albumMid && !track.hash,
       },
       { id: 'copy', label: '复制歌曲信息', icon: markRaw(Copy), dividerBefore: true },
     ],
@@ -1077,10 +1085,11 @@ function openTrackContextMenu(
         )
       },
       album: () => {
-        if (!track.albumMid) return
+        if (!track.albumMid && !track.hash) return
         void openAlbumDetailView(
           {
-            id: track.albumMid,
+            id: track.albumMid || '',
+            hash: track.hash,
             title: track.albumTitle || track.title,
             artistName: track.artist,
             artworkUrl: track.artworkUrl,
@@ -1486,6 +1495,7 @@ onBeforeUnmount(() => {
                   openAlbumDetailView(
                     {
                       id,
+                      hash: track.hash,
                       title: title || track.albumTitle,
                       artistName: artist || track.artist,
                       artworkUrl: cover || track.artworkUrl,
@@ -1573,6 +1583,7 @@ onBeforeUnmount(() => {
                   openAlbumDetailView(
                     {
                       id,
+                      hash: track.hash,
                       title: title || track.albumTitle,
                       artistName: artist || track.artist,
                       artworkUrl: cover || track.artworkUrl,
@@ -1677,6 +1688,7 @@ onBeforeUnmount(() => {
                       openAlbumDetailView(
                         {
                           id,
+                          hash: track.hash,
                           title: title || track.albumTitle,
                           artistName: artist || track.artist,
                           artistId: artistDetail!.artist.id,
@@ -2131,6 +2143,7 @@ onBeforeUnmount(() => {
                         openAlbumDetailView(
                           {
                             id,
+                            hash: track.hash,
                             title: title || track.albumTitle,
                             artistName: artist || track.artist,
                             artworkUrl: cover || track.artworkUrl,
@@ -2232,13 +2245,14 @@ onBeforeUnmount(() => {
                 <ChevronRight :size="13.5" />
               </UiButton>
               <UiButton
-                v-if="state.currentPlaying.albumId"
+                v-if="state.currentPlaying.albumId || state.currentPlaying.trackId"
                 variant="outline"
                 size="sm"
                 pill
                 @click="
                   openAlbumDetailView({
-                    id: state.currentPlaying!.albumId!,
+                    id: state.currentPlaying!.albumId || '',
+                    hash: state.currentPlaying!.trackId,
                     title: state.currentPlaying!.albumTitle || '所属专辑',
                     artistName: state.currentPlaying!.artistName,
                     artworkUrl: state.currentPlaying!.artworkUrl,

@@ -16,11 +16,10 @@ import {
   PERMISSION_LABELS,
 } from '../constants.js'
 import {
-  bytesToBase64,
   calculateMid,
+  decodeKgAesOrJsonBytes,
   generateGuid,
   generateMac,
-  playlistAesDecrypt,
   playlistAesEncrypt,
   randomAlphaNum,
   rsaPkcs1EncryptHex,
@@ -28,6 +27,7 @@ import {
   signatureAndroidParams,
   signatureRegisterParams,
   signatureWebParams,
+  toUint8Bytes,
 } from '../crypto/kugouCrypto.js'
 import type { KgDeviceIdentity, KgSessionRecord } from '../types.js'
 
@@ -86,11 +86,38 @@ export interface KgRequestOptions {
   skipDfidBootstrap?: boolean
 }
 
-const STORAGE_DEVICE_IDS_KEY = 'kg.deviceIds.v1'
+const STORAGE_DEVICE_IDS_KEY = 'kg.deviceIds.v2'
 const PERMISSION_TOAST_COOLDOWN_MS = 15_000
 const CREDENTIAL_AUTH_ERROR_RE = /未授权此来源使用账号凭据|账号授权已撤销|此功能尚未获得授权/
-const AUTH_EXPIRED_CODES = new Set([10011, 20014, 20015, 20018, 20019, 20020, 30001, 30002, 401])
+const AUTH_EXPIRED_CODES = new Set([10011, 20006, 20014, 20015, 20018, 20019, 20020, 30001, 30002, 401])
 const AUTH_EXPIRED_MSG_RE = /token.*(过期|失效|无效|错误|expired|invalid)|登录(已)?(过期|失效)|重新登录/i
+const SENSITIVE_META_KEY_RE = /^(?:token|vip_?token|t1|cookie|rawcookie|authorization|secret|password|p|qrcode)$/i
+
+export function sanitizeLogMeta(meta?: Record<string, unknown>): Record<string, JsonValue> | undefined {
+  if (!meta || typeof meta !== 'object') return undefined
+  const out: Record<string, JsonValue> = {}
+  for (const [k, v] of Object.entries(meta)) {
+    if (v === undefined) continue
+    if (SENSITIVE_META_KEY_RE.test(k)) {
+      out[k] = '[redacted]'
+      continue
+    }
+    if (typeof v === 'string') {
+      out[k] = v
+        .replace(/(token|vip_token|t1)=([^;&\s]{4})[^;&\s]*/gi, '$1=$2***')
+        .slice(0, 500)
+    } else if (typeof v === 'number' || typeof v === 'boolean' || v === null) {
+      out[k] = v
+    } else {
+      try {
+        out[k] = JSON.stringify(v).slice(0, 500)
+      } catch {
+        out[k] = String(v).slice(0, 300)
+      }
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
 
 export function parseCookieString(cookieHeader: string): Record<string, string> {
   const jar: Record<string, string> = {}
@@ -145,11 +172,17 @@ export class KugouClient {
       dev: randomAlphaNum(10).toUpperCase(),
       mac: generateMac(),
       registeredAt: 0,
+      dfidVerified: false,
     }
   }
 
-  log(level: 'debug' | 'info' | 'warn' | 'error', message: string, meta?: Record<string, JsonValue>): void {
-    this.ctx.log?.[level]?.(message, meta)
+  log(level: 'debug' | 'info' | 'warn' | 'error', message: string, meta?: Record<string, unknown>): void {
+    const safeMeta = sanitizeLogMeta(meta)
+    if (safeMeta) {
+      this.ctx.log?.[level]?.(message, safeMeta)
+    } else {
+      this.ctx.log?.[level]?.(message)
+    }
   }
 
   async ensureLoaded(): Promise<KgDeviceIdentity> {
@@ -165,6 +198,7 @@ export class KugouClient {
           dev: typeof saved.dev === 'string' && saved.dev ? saved.dev : randomAlphaNum(10).toUpperCase(),
           mac: typeof saved.mac === 'string' && saved.mac ? saved.mac : generateMac(),
           registeredAt: Number(saved.registeredAt) || 0,
+          dfidVerified: Boolean(saved.dfidVerified),
         }
         return this.device
       }
@@ -236,12 +270,21 @@ export class KugouClient {
 
   /**
    * Registers a real KuGou `dfid` via `https://userservice.kugou.com/risk/v3/r_register_dev`.
-   * Falls back to a deterministic 24-char alphanumeric `dfid` if offline or mocked in sandbox tests.
+   * Automatically retries registration if an unverified fallback `dfid` was temporarily used offline.
    */
   async ensureDfid(operation?: OperationContext): Promise<string> {
     await this.ensureLoaded()
     const ageMs = Date.now() - (this.device.registeredAt || 0)
-    if (this.device.dfid && this.device.dfid !== '-' && ageMs < 7 * 24 * 3600_000) {
+    if (
+      this.device.dfid &&
+      this.device.dfid !== '-' &&
+      this.device.dfidVerified &&
+      ageMs < 7 * 24 * 3600_000
+    ) {
+      return this.device.dfid
+    }
+    // Back off unverified fallback retries for 60s so offline sandboxes don't loop
+    if (this.device.dfid && this.device.dfid !== '-' && !this.device.dfidVerified && ageMs < 60_000) {
       return this.device.dfid
     }
     if (this.dfidTask) return this.dfidTask
@@ -281,50 +324,70 @@ export class KugouClient {
           temperature: false,
           temperatureValue: '',
         }
-        const aes = playlistAesEncrypt(payload)
-        const p = rsaPkcs1EncryptHex({ aes: aes.key, uid: 0, token: '' })
-        const res = await this.request<ArrayBuffer>({
-          baseURL: KG_USERSERVICE_BASE,
-          path: '/risk/v3/r_register_dev',
-          method: 'POST',
-          params: { part: 1, platid: 1, p },
-          data: aes.str,
-          encryptType: 'android',
-          responseMode: 'arraybuffer',
-          operation,
-          skipDfidBootstrap: true,
-          silentPermission: true,
-          timeoutMs: 4500,
-        })
-        const bytes = res instanceof ArrayBuffer ? new Uint8Array(res) : new Uint8Array(0)
-        if (bytes.length > 0) {
-          const decoded = playlistAesDecrypt(bytesToBase64(bytes), aes.key)
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (attempt > 0) {
+            await new Promise<void>((resolve) => {
+              const t = setTimeout(resolve, 1050)
+              ;(t as any).unref?.()
+            })
+            if (operation?.signal?.aborted) break
+          }
+          const aes = playlistAesEncrypt(payload)
+          const p = rsaPkcs1EncryptHex({ aes: aes.key, uid: 0, token: '' })
+          const res = await this.request<ArrayBuffer>({
+            baseURL: KG_USERSERVICE_BASE,
+            path: '/risk/v3/r_register_dev',
+            method: 'POST',
+            params: { part: 1, platid: 1, p },
+            headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+            data: aes.str,
+            encryptType: 'android',
+            responseMode: 'arraybuffer',
+            operation,
+            skipDfidBootstrap: true,
+            silentPermission: true,
+            timeoutMs: 5000,
+          })
+          const bytes = toUint8Bytes(res)
+          if (bytes.length === 0) break
+          const decoded = decodeKgAesOrJsonBytes(bytes, aes.key)
           const registeredDfid = String(decoded?.data?.dfid || '').trim()
           if (registeredDfid && registeredDfid !== '-') {
             this.device = {
               ...this.device,
               dfid: registeredDfid,
               registeredAt: Date.now(),
+              dfidVerified: true,
             }
             await this.ctx.storage
               .set(STORAGE_DEVICE_IDS_KEY, this.device as unknown as JsonValue)
               .catch(() => {})
-            this.log('debug', '[client] 已完成酷狗设备 dfid 注册', { dfidLen: registeredDfid.length })
+            this.log('info', '[device] 已向酷狗网关完成真实设备指纹 dfid 注册', {
+              dfidPrefix: registeredDfid.slice(0, 6),
+              midPrefix: this.device.mid.slice(0, 6),
+              attempt: attempt + 1,
+            })
             return registeredDfid
           }
+          if (!Array.isArray(decoded?.data)) break
         }
-      } catch {
-        // Fallback below
+      } catch (err) {
+        this.log('warn', '[device] 酷狗设备 dfid 在线注册未成功，暂时使用本地临时标识', {
+          message: err instanceof Error ? err.message : String(err),
+        })
       }
       if (!this.device.dfid || this.device.dfid === '-') {
         this.device = {
           ...this.device,
           dfid: randomAlphaNum(24),
           registeredAt: Date.now(),
+          dfidVerified: false,
         }
         await this.ctx.storage
           .set(STORAGE_DEVICE_IDS_KEY, this.device as unknown as JsonValue)
           .catch(() => {})
+      } else {
+        this.device.registeredAt = Date.now()
       }
       return this.device.dfid
     })().finally(() => {
@@ -401,14 +464,18 @@ export class KugouClient {
 
     let bodyPayload: string | Uint8Array | undefined
     let bodyForSign = ''
+    let isJsonBody = false
     if (options.data instanceof Uint8Array) {
       bodyPayload = options.data
     } else if (typeof options.data === 'string') {
       bodyPayload = options.data
       bodyForSign = options.data
+      const trimmedBody = options.data.trim()
+      isJsonBody = trimmedBody.startsWith('{') || trimmedBody.startsWith('[')
     } else if (options.data !== undefined) {
       bodyPayload = JSON.stringify(options.data)
       bodyForSign = bodyPayload
+      isJsonBody = true
     }
 
     if (encryptType !== 'none' && !params.signature) {
@@ -429,7 +496,11 @@ export class KugouClient {
     })
     const sep = options.path.includes('?') ? '&' : '?'
     const fullUrl = queryPairs.length > 0 ? `${baseURL}${options.path}${sep}${queryPairs.join('&')}` : `${baseURL}${options.path}`
+    const displayPath = options.path.split('?')[0]
 
+    const hasExplicitContentType = Boolean(
+      options.headers?.['Content-Type'] || options.headers?.['content-type'],
+    )
     const headers: Record<string, string> = options.clearDefaultHeaders
       ? { ...(options.headers || {}) }
       : {
@@ -442,9 +513,15 @@ export class KugouClient {
           'kg-rec': '1',
           'kg-rf': 'B9EDA08A64250DEFFBCADDEE00F8F25F',
           ...(options.router ? { 'x-router': options.router } : {}),
-          ...(bodyPayload !== undefined && !(bodyPayload instanceof Uint8Array) && !options.headers?.['Content-Type'] && !options.headers?.['content-type']
-            ? { 'Content-Type': 'application/json; charset=utf-8' }
-            : {}),
+          ...(bodyPayload instanceof Uint8Array && !hasExplicitContentType
+            ? { 'Content-Type': 'application/octet-stream' }
+            : bodyPayload !== undefined && !hasExplicitContentType
+              ? {
+                  'Content-Type': isJsonBody
+                    ? 'application/json; charset=utf-8'
+                    : 'text/plain; charset=utf-8',
+                }
+              : {}),
           ...(options.headers || {}),
         }
 
@@ -463,12 +540,6 @@ export class KugouClient {
     }
     const startedAt = Date.now()
     const isBinaryResp = options.responseMode === 'arraybuffer'
-    const stringBody =
-      bodyPayload instanceof Uint8Array
-        ? bytesToBase64(bodyPayload)
-        : typeof bodyPayload === 'string'
-          ? bodyPayload
-          : undefined
 
     let resp: { status: number; headers: Record<string, string>; body: any }
     try {
@@ -477,7 +548,10 @@ export class KugouClient {
         url: fullUrl,
         method,
         headers,
-        ...(method !== 'GET' && stringBody !== undefined ? { body: stringBody } : {}),
+        // Preserve raw `Uint8Array` binary bodies (e.g. `mcloudservice.kugou.com/v1/get_list`) across worker IPC!
+        ...(method !== 'GET' && bodyPayload !== undefined
+          ? { body: bodyPayload as unknown as string }
+          : {}),
         ...(canAttachVault && options.credential ? { credential: options.credential } : {}),
         ...(isBinaryResp ? { responseType: 'arraybuffer' as const } : {}),
         timeoutMs: options.timeoutMs ?? 12_000,
@@ -494,8 +568,8 @@ export class KugouClient {
           : this.notifyPermissionMissing(PERMISSION_KEYS.CREDENTIAL, options.permissionContext)
         throw new KgApiError('PERMISSION_DENIED', permMsg)
       }
-      this.log('warn', '[http] 酷狗接口请求异常', {
-        path: options.path,
+      this.log('error', `[http] ${method} ${displayPath} 请求失败`, {
+        baseURL,
         router: options.router || '',
         elapsedMs: Date.now() - startedAt,
         message: msg,
@@ -503,7 +577,22 @@ export class KugouClient {
       throw new KgApiError('NETWORK_ERROR', `网络请求失败: ${msg}`)
     }
 
+    const elapsedMs = Date.now() - startedAt
+    if (resp.status >= 400) {
+      this.log('warn', `[http] ${method} ${displayPath} 返回非 2xx 状态 (${resp.status})`, {
+        baseURL,
+        router: options.router || '',
+        httpStatus: resp.status,
+        elapsedMs,
+      })
+    }
+
     if (options.responseMode === 'arraybuffer') {
+      const byteLen = toUint8Bytes(resp.body).byteLength
+      this.log('debug', `[http] ${method} ${displayPath} -> ${resp.status} (${byteLen}B, ${elapsedMs}ms)`, {
+        baseURL,
+        router: options.router || '',
+      })
       return resp.body as T
     }
 
@@ -516,6 +605,13 @@ export class KugouClient {
     try {
       parsed = typeof resp.body === 'object' && resp.body !== null ? resp.body : JSON.parse(rawText)
     } catch {
+      this.log('error', `[http] ${method} ${displayPath} 返回非 JSON 响应`, {
+        baseURL,
+        router: options.router || '',
+        httpStatus: resp.status,
+        preview: rawText.slice(0, 160),
+        elapsedMs,
+      })
       throw new KgApiError('NETWORK_ERROR', `酷狗接口返回非 JSON 响应 (${resp.status})`)
     }
 
@@ -524,22 +620,25 @@ export class KugouClient {
 
     if (errCode !== 0 && !(options.allowErrorCodes || []).includes(errCode)) {
       if (AUTH_EXPIRED_CODES.has(errCode) || AUTH_EXPIRED_MSG_RE.test(errMsg)) {
-        this.log('warn', '[http] 酷狗接口返回登录态失效错误码', {
-          path: options.path,
+        this.log('warn', `[http] ${method} ${displayPath} 登录态失效 (errCode=${errCode})`, {
           router: options.router || '',
           errCode,
-          elapsedMs: Date.now() - startedAt,
+          errMsg,
+          elapsedMs,
         })
         throw new KgApiError('AUTH_EXPIRED', errMsg || `酷狗音乐登录状态已过期 (错误码 ${errCode})`, errCode)
       }
-      if (errCode === 20028 || /频繁|验证|rate|limit/i.test(errMsg)) {
-        this.log('warn', '[http] 酷狗接口触发频控或安全校验', {
-          path: options.path,
-          router: options.router || '',
-          errCode,
-          elapsedMs: Date.now() - startedAt,
-        })
-      }
+      this.log('warn', `[http] ${method} ${displayPath} 返回业务错误码 (errCode=${errCode})`, {
+        baseURL,
+        router: options.router || '',
+        errCode,
+        errMsg,
+        elapsedMs,
+      })
+    } else {
+      this.log('debug', `[http] ${method} ${displayPath} -> ${resp.status} (${elapsedMs}ms)`, {
+        router: options.router || '',
+      })
     }
 
     return parsed as T

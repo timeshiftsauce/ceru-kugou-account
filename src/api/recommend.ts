@@ -74,7 +74,7 @@ export class KugouRecommendService {
         const t = normalizeKgSong(raw)
         if (t) tracks.push(t)
       }
-      await this.catalog.enrichMissingTrackCovers(tracks, operation)
+      await this.catalog.enrichTracksFull(tracks, operation)
       if (tracks.length > 0) {
         this.cachedDaily = { userid: session.userid, tracks, fetchedAt: Date.now() }
       }
@@ -159,7 +159,7 @@ export class KugouRecommendService {
           out.push(t)
         }
       }
-      await this.catalog.enrichMissingTrackCovers(out, operation)
+      await this.catalog.enrichTracksFull(out, operation)
       return out
     })
 
@@ -201,7 +201,7 @@ export class KugouRecommendService {
       const t = normalizeKgSong(raw)
       if (t) tracks.push(t)
     }
-    await this.catalog.enrichMissingTrackCovers(tracks, operation)
+    await this.catalog.enrichTracksFull(tracks, operation)
     if (tracks.length > 0) {
       this.cachedNewSongs.set(areaRankId, { tracks, fetchedAt: Date.now() })
     }
@@ -330,7 +330,7 @@ export class KugouRecommendService {
         if (t) out.push(t)
       }
       if (out.length > 0) {
-        await this.catalog.enrichMissingTrackCovers(out, operation)
+        await this.catalog.enrichTracksFull(out, operation)
         return out
       }
       return []
@@ -389,7 +389,7 @@ export class KugouRecommendService {
         if (t) out.push(t)
       }
       if (out.length > 0) {
-        await this.catalog.enrichMissingTrackCovers(out, operation)
+        await this.catalog.enrichTracksFull(out, operation)
         return out
       }
     }
