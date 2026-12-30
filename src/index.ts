@@ -2284,7 +2284,7 @@ export default definePlugin(async (ctx) => {
 
     const bootSession = await authManager.getActiveSession().catch(() => null)
     const bootDevice = client.getDevice()
-    client.log('info', '[boot] 酷狗音乐插件 v1.0.1 已激活就绪', {
+    client.log('info', `[boot] 酷狗音乐插件 v${ctx.plugin.version} 已激活就绪`, {
       providerId: PROVIDER_ID,
       signedIn: Boolean(bootSession),
       userid: bootSession?.userid || '',

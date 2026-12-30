@@ -121,6 +121,7 @@ onMounted(() => {
       <UiTabs
         :model-value="currentChannel"
         :options="channelOptions"
+        block
         @update:model-value="handleSelectChannel"
       />
     </div>
@@ -189,8 +190,8 @@ onMounted(() => {
     </Transition>
 
     <div class="am-login-foot">
-      <ShieldCheck :size="13" />
-      <span>凭据加密保存在澜音本地保险箱，支持 12 小时自动无感续期</span>
+      <ShieldCheck :size="13" style="flex-shrink: 0" />
+      <span>凭据加密保存在澜音本地保险箱，支持 6 小时自动无感续期与在线保活</span>
     </div>
   </div>
 </template>

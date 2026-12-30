@@ -104,6 +104,12 @@ export const KG_CLOUD_SALT = 'ebd1ac3134c880bda6a2194537843caa0162e2e7'
 
 export const KG_TOKEN_REFRESH_KEY = '90b8382a1bb4ccdcf063102053fd75b8'
 export const KG_TOKEN_REFRESH_IV = 'f063102053fd75b8'
+export const KG_LITE_TOKEN_REFRESH_KEY = 'c24f74ca2820225badc01946dba4fdf7'
+export const KG_LITE_TOKEN_REFRESH_IV = 'adc01946dba4fdf7'
+export const KG_LITE_T1_KEY = '5e4ef500e9597fe004bd09a46d8add98'
+export const KG_LITE_T1_IV = '04bd09a46d8add98'
+export const KG_LITE_T2_KEY = 'fd14b35e3f81af3817a20ae7adae7020'
+export const KG_LITE_T2_IV = '17a20ae7adae7020'
 export const KG_FM_UINFO_KEY = '269b560a2955ee7c8aeeeefaafe136da'
 export const KG_FM_UINFO_IV = '6a74a4b145d6a017'
 

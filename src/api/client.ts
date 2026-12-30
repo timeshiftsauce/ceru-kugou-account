@@ -84,13 +84,14 @@ export interface KgRequestOptions {
   timeoutMs?: number
   allowErrorCodes?: number[]
   skipDfidBootstrap?: boolean
+  ignoreAuthExpiry?: boolean
 }
 
 const STORAGE_DEVICE_IDS_KEY = 'kg.deviceIds.v2'
 const PERMISSION_TOAST_COOLDOWN_MS = 15_000
 const CREDENTIAL_AUTH_ERROR_RE = /未授权此来源使用账号凭据|账号授权已撤销|此功能尚未获得授权/
-const AUTH_EXPIRED_CODES = new Set([10011, 20006, 20014, 20015, 20018, 20019, 20020, 30001, 30002, 401])
-const AUTH_EXPIRED_MSG_RE = /token.*(过期|失效|无效|错误|expired|invalid)|登录(已)?(过期|失效)|重新登录/i
+const AUTH_EXPIRED_CODES = new Set([10011, 20014, 20015, 20018, 20019, 20020, 20021, 30001, 30002, 401])
+const AUTH_EXPIRED_MSG_RE = /token.*(过期|失效|无效|expired|invalid)|登录(已)?(过期|失效)|重新登录/i
 const SENSITIVE_META_KEY_RE = /^(?:token|vip_?token|t1|cookie|rawcookie|authorization|secret|password|p|qrcode)$/i
 
 export function sanitizeLogMeta(meta?: Record<string, unknown>): Record<string, JsonValue> | undefined {
@@ -525,11 +526,15 @@ export class KugouClient {
           ...(options.headers || {}),
         }
 
+    // Always prefer the live `session.token` Cookie when a session is provided so frozen initial
+    // Host Vault cookies never shadow rotated/refreshed tokens (`kg.credential` permission is
+    // already enforced above at `ensurePermission(PERMISSION_KEYS.CREDENTIAL)`).
     const canAttachVault =
       Boolean(options.credential) &&
+      !options.session?.token &&
       baseURL === KG_GATEWAY_BASE &&
       !options.session?.cookieOverridden
-    if (options.session?.token && (!canAttachVault || options.session.cookieOverridden) && !headers.Cookie) {
+    if (options.session?.token && !headers.Cookie) {
       headers.Cookie = buildSessionCookie(options.session, this.device)
     }
 
@@ -619,7 +624,8 @@ export class KugouClient {
     const errMsg = String(parsed?.error_msg || parsed?.errmsg || parsed?.error || parsed?.msg || '')
 
     if (errCode !== 0 && !(options.allowErrorCodes || []).includes(errCode)) {
-      if (AUTH_EXPIRED_CODES.has(errCode) || AUTH_EXPIRED_MSG_RE.test(errMsg)) {
+      const suppressAuthExpiry = Boolean(options.ignoreAuthExpiry || isConcept)
+      if (!suppressAuthExpiry && (AUTH_EXPIRED_CODES.has(errCode) || AUTH_EXPIRED_MSG_RE.test(errMsg))) {
         this.log('warn', `[http] ${method} ${displayPath} 登录态失效 (errCode=${errCode})`, {
           router: options.router || '',
           errCode,

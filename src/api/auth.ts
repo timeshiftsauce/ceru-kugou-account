@@ -9,6 +9,12 @@ import QRCode from 'qrcode'
 import {
   ACCOUNT_ID,
   KG_APPID,
+  KG_LITE_T1_IV,
+  KG_LITE_T1_KEY,
+  KG_LITE_T2_IV,
+  KG_LITE_T2_KEY,
+  KG_LITE_TOKEN_REFRESH_IV,
+  KG_LITE_TOKEN_REFRESH_KEY,
   KG_LOGIN_USER_BASE,
   KG_SRCAPPID,
   KG_TOKEN_REFRESH_IV,
@@ -33,9 +39,12 @@ import type { AuthExpiryNotice, KgSessionRecord } from '../types.js'
 import { KgApiError, KugouClient, buildSessionCookie, parseCookieString } from './client.js'
 
 const STORAGE_SESSIONS_KEY = 'kg.sessions.v1'
-/** Proactively renew KuGou `token` every 12 hours so sessions never expire silently. */
-const PROACTIVE_REFRESH_INTERVAL_SEC = 12 * 3600
+/** Proactively renew/verify KuGou `token` every 6 hours well ahead of upstream TTL. */
+const PROACTIVE_REFRESH_INTERVAL_SEC = 6 * 3600
 const TRANSIENT_REFRESH_BACKOFF_MS = 3 * 60_000
+const IRRECOVERABLE_AUTH_CODES = new Set([
+  10011, 20014, 20015, 20018, 20019, 20020, 20021, 30001, 30002, 401,
+])
 
 export interface KgQrChallenge {
   channel: 'kg' | 'wx'
@@ -769,8 +778,61 @@ export class KgAuthManager {
   }
 
   /**
-   * Renews KuGou `token` via `/v5/login_by_token` (`x-router: login.user.kugou.com`).
-   * Passes `credential: null` so stale Vault cookies never shadow the renewal payload.
+   * Probes `/v3/get_my_info` without triggering recursive `AUTH_EXPIRED` handling to verify
+   * whether `session.token` is still accepted by KuGou usercenter (e.g. 30-day Web QR / Cookie tokens).
+   */
+  private async probeSessionAliveStatus(
+    session: KgSessionRecord,
+    operation: OperationContext,
+  ): Promise<{ state: 'alive' | 'expired' | 'transient'; data?: any; errCode?: number }> {
+    try {
+      const clienttime = Math.floor(Date.now() / 1000)
+      const pk = rsaRawEncryptHex({ token: session.token, clienttime }).toUpperCase()
+      const res = await this.client.request<any>({
+        path: '/v3/get_my_info',
+        method: 'POST',
+        router: 'usercenter.kugou.com',
+        params: { plat: 1 },
+        data: {
+          visit_time: clienttime,
+          usertype: 1,
+          p: pk,
+          userid: Number(session.userid),
+        },
+        session: { ...session, cookieOverridden: true },
+        credential: null,
+        operation,
+        silentPermission: true,
+        ignoreAuthExpiry: true,
+        timeoutMs: 5000,
+        permissionContext: '校验酷狗音乐登录会话有效性',
+      })
+      if (Number(res?.status) === 1 && res?.data) {
+        return { state: 'alive', data: res.data }
+      }
+      const errCode = Number(res?.error_code ?? res?.errcode ?? res?.err_code ?? 0)
+      const errMsg = String(res?.error_msg || res?.errmsg || res?.error || res?.msg || '')
+      if (
+        IRRECOVERABLE_AUTH_CODES.has(errCode) ||
+        /token.*(过期|失效|无效|expired|invalid)|登录(已)?(过期|失效)|重新登录/i.test(errMsg)
+      ) {
+        return { state: 'expired', errCode: errCode || undefined }
+      }
+      return { state: 'transient', errCode: errCode || undefined }
+    } catch (err) {
+      if (err instanceof KgApiError && err.code === 'AUTH_EXPIRED') {
+        return { state: 'expired', errCode: err.upstreamCode }
+      }
+      return { state: 'transient' }
+    }
+  }
+
+  /**
+   * Renews KuGou `token` via `/v5/login_by_token` (`x-router: login.user.kugou.com`), with:
+   * 1. Standard Android renewal (`appid=1005`),
+   * 2. Concept Lite renewal (`appid=3116` + encrypted `t1`/`t2` sliding ticket) when `t1` or Cookie login is present,
+   * 3. Authoritative `/v3/get_my_info` liveness fallback so valid 30-day Web QR / Cookie tokens and
+   *    transient rate-limits (`20028`) or network hiccups NEVER drop the user's login!
    */
   async refreshSession(
     session: KgSessionRecord,
@@ -788,91 +850,183 @@ export class KgAuthManager {
     const task = (async () => {
       const startedAt = Date.now()
       const dateNow = Date.now()
-      const p3 = kgAesEncrypt(
-        { clienttime: Math.floor(dateNow / 1000), token: session.token },
-        { key: KG_TOKEN_REFRESH_KEY, iv: KG_TOKEN_REFRESH_IV },
-      ).str
-      const encryptParams = kgAesEncrypt({})
-      const pk = rsaRawEncryptHex({ clienttime_ms: dateNow, key: encryptParams.key }).toUpperCase()
       const dfid = await this.client.ensureDfid(operation)
+      const device = this.client.getDevice()
 
       this.client.log('info', '[auth] 正在自动续期酷狗音乐登录令牌', {
         userid: session.userid,
         connectionId: session.connectionId || '',
+        hasT1: Boolean(session.t1),
+        loginType: session.loginType,
         reason,
       })
 
-      let resp: any
-      try {
-        resp = await this.client.request<any>({
-          path: '/v5/login_by_token',
-          method: 'POST',
-          router: 'login.user.kugou.com',
-          data: {
-            dfid,
-            p3,
-            plat: 1,
-            t1: 0,
-            t2: 0,
-            t3: 'MCwwLDAsMCwwLDAsMCwwLDA=',
-            pk,
-            params: encryptParams.str,
-            userid: session.userid,
-            clienttime_ms: dateNow,
-          },
-          encryptType: 'android',
-          session: { ...session, cookieOverridden: true },
-          credential: null,
-          operation,
-          permissionContext: '自动续期酷狗音乐登录令牌',
-        })
-      } catch (err) {
-        this.client.log('warn', '[auth] 酷狗令牌续期请求异常', {
-          userid: session.userid,
-          reason,
-          code: err instanceof KgApiError ? err.code : 'UNKNOWN',
-          upstreamCode: (err instanceof KgApiError ? err.upstreamCode : undefined) ?? null,
-          elapsedMs: Date.now() - startedAt,
-          message: err instanceof Error ? err.message : String(err),
-        })
-        throw err
-      }
+      const tryLoginByToken = async (
+        liteMode: boolean,
+      ): Promise<{ ok: true; merged: any } | { ok: false; status: number; errCode: number; networkErr?: unknown }> => {
+        const p3 = kgAesEncrypt(
+          { clienttime: Math.floor(dateNow / 1000), token: session.token },
+          liteMode
+            ? { key: KG_LITE_TOKEN_REFRESH_KEY, iv: KG_LITE_TOKEN_REFRESH_IV }
+            : { key: KG_TOKEN_REFRESH_KEY, iv: KG_TOKEN_REFRESH_IV },
+        ).str
+        const encryptParams = kgAesEncrypt({})
+        const pk = rsaRawEncryptHex(
+          { clienttime_ms: dateNow, key: encryptParams.key },
+          liteMode,
+        ).toUpperCase()
 
-      const status = Number(resp?.status ?? 0)
-      const errCode = Number(resp?.error_code ?? resp?.errcode ?? 0)
-      if (status !== 1 || !resp?.data) {
-        const irrecoverable =
-          errCode > 0 && [10011, 20014, 20015, 20018, 20019, 20020, 20021, 30001, 30002].includes(errCode)
-        this.client.log('error', '[auth] 酷狗服务器拒绝令牌续期请求', {
-          userid: session.userid,
-          reason,
-          status,
-          errCode,
-          elapsedMs: Date.now() - startedAt,
-        })
-        throw new KgApiError(
-          irrecoverable || status === 0 ? 'AUTH_EXPIRED' : 'NETWORK_ERROR',
-          `酷狗音乐登录令牌续期失败 (错误码 ${errCode || status})`,
-          errCode || undefined,
-        )
-      }
+        const t1Payload = liteMode
+          ? kgAesEncrypt(session.t1 ? `${session.t1}|${dateNow}` : `|${dateNow}`, {
+              key: KG_LITE_T1_KEY,
+              iv: KG_LITE_T1_IV,
+            }).str
+          : 0
+        const t2Payload = liteMode
+          ? kgAesEncrypt(
+              `${device.guid}|0f607264fc6318a92b9e13c65db7cd3c|${device.mac}|${device.dev}|${dateNow}`,
+              { key: KG_LITE_T2_KEY, iv: KG_LITE_T2_IV },
+            ).str
+          : 0
 
-      let merged = { ...resp.data }
-      if (resp.data.secu_params) {
-        const dec = kgAesDecrypt(String(resp.data.secu_params), encryptParams.key)
-        if (dec && typeof dec === 'object') {
-          merged = { ...merged, ...dec }
-        } else if (typeof dec === 'string' && dec) {
-          merged.token = dec
+        try {
+          const resp = await this.client.request<any>({
+            path: '/v5/login_by_token',
+            method: 'POST',
+            router: 'login.user.kugou.com',
+            data: {
+              dfid,
+              p3,
+              plat: 1,
+              t1: t1Payload,
+              t2: t2Payload,
+              t3: 'MCwwLDAsMCwwLDAsMCwwLDA=',
+              pk,
+              params: encryptParams.str,
+              userid: session.userid,
+              clienttime_ms: dateNow,
+              ...(liteMode ? { dev: device.dev } : {}),
+            },
+            encryptType: liteMode ? 'concept' : 'android',
+            ignoreAuthExpiry: true,
+            session: { ...session, cookieOverridden: true },
+            credential: null,
+            operation,
+            permissionContext: '自动续期酷狗音乐登录令牌',
+          })
+
+          const status = Number(resp?.status ?? 0)
+          const errCode = Number(resp?.error_code ?? resp?.errcode ?? 0)
+          if (status !== 1 || !resp?.data) {
+            return { ok: false, status, errCode }
+          }
+
+          let merged = { ...resp.data }
+          if (resp.data.secu_params) {
+            const dec = kgAesDecrypt(String(resp.data.secu_params), encryptParams.key)
+            if (dec && typeof dec === 'object') {
+              merged = { ...merged, ...dec }
+            } else if (typeof dec === 'string' && dec) {
+              merged.token = dec
+            }
+          }
+          const newToken = String(merged.token || '').trim()
+          const returnedUid = String(merged.userid || session.userid).trim()
+          if (!newToken || (returnedUid && returnedUid !== String(session.userid))) {
+            return { ok: false, status, errCode }
+          }
+          return { ok: true, merged }
+        } catch (err) {
+          if (err instanceof KgApiError && (err.code === 'PERMISSION_DENIED' || err.code === 'CANCELLED')) {
+            throw err
+          }
+          return {
+            ok: false,
+            status: 0,
+            errCode: err instanceof KgApiError && err.upstreamCode ? err.upstreamCode : 0,
+            networkErr: err,
+          }
         }
       }
 
-      const newToken = String(merged.token || '').trim()
-      const returnedUid = String(merged.userid || session.userid).trim()
-      if (!newToken || (returnedUid && returnedUid !== String(session.userid))) {
-        throw new KgApiError('AUTH_EXPIRED', '酷狗令牌续期未返回有效凭据，请重新登录')
+      let attempt = await tryLoginByToken(false)
+      if (!attempt.ok && (session.t1 || session.loginType === 'cookie')) {
+        const liteAttempt = await tryLoginByToken(true)
+        if (liteAttempt.ok) {
+          attempt = liteAttempt
+        }
       }
 
+      if (!attempt.ok) {
+        // Before declaring the session dead, check whether `session.token` is still alive on usercenter!
+        const probe = await this.probeSessionAliveStatus(session, operation)
+        if (probe.state === 'alive') {
+          const nowSec = Math.floor(Date.now() / 1000)
+          const userData = probe.data || {}
+          const kept: KgSessionRecord = {
+            ...session,
+            ...(userData.nickname ? { nickname: decodeHtmlEntities(userData.nickname) } : {}),
+            ...(userData.pic ? { avatarUrl: resolveKgCoverUrl(userData.pic, 240) } : {}),
+            tokenCreatedAt: nowSec,
+            cookieOverridden: true,
+            authExpired: false,
+            lastRefreshAt: Date.now(),
+            lastVerifiedAt: Date.now(),
+            updatedAt: Date.now(),
+          }
+          if (kept.connectionId) {
+            this.sessionsByConnection.set(kept.connectionId, kept)
+            this.lastTransientRefreshFailAt.delete(kept.connectionId)
+          }
+          this.sessionsByUserid.set(kept.userid, kept)
+          await this.persistSessions()
+          this.client.log('info', '[auth] 酷狗当前令牌经用户中心校验仍有效，无需换票继续保持在线', {
+            userid: kept.userid,
+            reason,
+            loginByTokenErrCode: attempt.errCode,
+            elapsedMs: Date.now() - startedAt,
+          })
+          return kept
+        }
+
+        const confirmedIrrecoverable =
+          probe.state === 'expired' &&
+          (attempt.errCode === 0 || IRRECOVERABLE_AUTH_CODES.has(attempt.errCode) || Boolean(probe.errCode))
+
+        if (!confirmedIrrecoverable) {
+          this.lastTransientRefreshFailAt.set(key, Date.now())
+          const netMsg =
+            attempt.networkErr instanceof Error
+              ? attempt.networkErr.message
+              : `酷狗令牌续期暂未成功，保留当前会话稍后重试 (${attempt.errCode || attempt.status})`
+          this.client.log('warn', '[auth] 酷狗令牌续期遇到临时网络或风控限制，保留现有登录态', {
+            userid: session.userid,
+            reason,
+            status: attempt.status,
+            errCode: attempt.errCode,
+            probeState: probe.state,
+            elapsedMs: Date.now() - startedAt,
+          })
+          throw new KgApiError('NETWORK_ERROR', netMsg, attempt.errCode || undefined)
+        }
+
+        const finalErrCode = attempt.errCode || probe.errCode || 0
+        this.client.log('error', '[auth] 酷狗服务器确认令牌已失效且拒绝续期', {
+          userid: session.userid,
+          reason,
+          status: attempt.status,
+          errCode: finalErrCode,
+          elapsedMs: Date.now() - startedAt,
+        })
+        throw new KgApiError(
+          'AUTH_EXPIRED',
+          `酷狗音乐登录令牌已失效且无法续期 (错误码 ${finalErrCode || attempt.status})`,
+          finalErrCode || undefined,
+        )
+      }
+
+      const merged = attempt.merged
+      const newToken = String(merged.token || '').trim()
       const nowSec = Math.floor(Date.now() / 1000)
       const next: KgSessionRecord = {
         ...session,
@@ -1019,9 +1173,9 @@ export class KgAuthManager {
       if (!(err instanceof KgApiError) || err.code !== 'AUTH_EXPIRED' || !auth.session) {
         throw err
       }
+      let refreshed: KgSessionRecord
       try {
-        const refreshed = await this.refreshSession(auth.session, operation, 'reactive-retry')
-        return await fn({ session: refreshed, credential: auth.credential })
+        refreshed = await this.refreshSession(auth.session, operation, 'reactive-retry')
       } catch (refreshErr) {
         if (refreshErr instanceof KgApiError && refreshErr.code === 'AUTH_EXPIRED') {
           await this.handleIrrecoverableAuthExpiry(auth.session, auth.credential, {
@@ -1031,6 +1185,9 @@ export class KgAuthManager {
         }
         throw refreshErr
       }
+      // Run retried downstream request OUTSIDE refreshSession's catch block so sub-service
+      // rejections (e.g. Concept appid=3116 / Cloud Disk / Youth VIP) never destroy a live session!
+      return await fn({ session: refreshed, credential: null })
     }
   }
 
@@ -1061,7 +1218,11 @@ export class KgAuthManager {
       permissionContext: '校验酷狗音乐登录会话有效性',
     })
     if (Number(res?.status) !== 1 || !res?.data) {
-      throw new KgApiError('AUTH_EXPIRED', '酷狗音乐登录令牌已失效')
+      const errCode = Number(res?.error_code ?? res?.errcode ?? 0)
+      if (IRRECOVERABLE_AUTH_CODES.has(errCode)) {
+        throw new KgApiError('AUTH_EXPIRED', '酷狗音乐登录令牌已失效', errCode)
+      }
+      throw new KgApiError('NETWORK_ERROR', '校验酷狗登录状态暂时失败，保留当前会话', errCode || undefined)
     }
   }
 
@@ -1170,6 +1331,7 @@ export class KgAuthManager {
             session,
             credential,
             operation,
+            ignoreAuthExpiry: true,
             allowErrorCodes: [131001, 20028],
             permissionContext: '上报概念版听歌签到任务',
           })
@@ -1196,6 +1358,7 @@ export class KgAuthManager {
             session,
             credential,
             operation,
+            ignoreAuthExpiry: true,
             allowErrorCodes: [131001, 130012, 20028],
           })
           .catch(() => null)

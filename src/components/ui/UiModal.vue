@@ -69,7 +69,8 @@ onBeforeUnmount(() => {
 .ui-modal-panel {
   width: 100%;
   max-width: 520px;
-  max-height: 85vh;
+  max-height: min(85vh, 85dvh);
+  min-width: 0;
   display: flex;
   flex-direction: column;
   border-radius: 16px;
@@ -112,6 +113,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
   cursor: pointer;
   transition: background-color 150ms ease, color 150ms ease;
 }
@@ -124,6 +126,7 @@ onBeforeUnmount(() => {
 .ui-modal-body {
   padding: 4px 20px 18px;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .ui-modal-foot {
@@ -133,6 +136,27 @@ onBeforeUnmount(() => {
   gap: 8px;
   padding: 12px 20px 16px;
   border-top: 1px solid var(--am-hairline);
+}
+
+@media (max-width: 640px) {
+  .ui-modal-backdrop {
+    align-items: flex-end;
+    padding: 10px 10px calc(10px + env(safe-area-inset-bottom, 0px));
+  }
+  .ui-modal-panel {
+    max-width: 100% !important;
+    max-height: min(86vh, 86dvh);
+    border-radius: 18px;
+  }
+  .ui-modal-head {
+    padding: 15px 16px 10px;
+  }
+  .ui-modal-body {
+    padding: 4px 16px 14px;
+  }
+  .ui-modal-foot {
+    padding: 10px 16px 14px;
+  }
 }
 
 .ui-modal-anim-enter-active,

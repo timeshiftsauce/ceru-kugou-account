@@ -392,7 +392,7 @@ export class KugouLibraryApi {
           }
           const errCode = Number(decoded?.error_code ?? decoded?.errcode ?? 0)
           if (decoded && typeof decoded === 'object' && Number(decoded.status) === 0 && errCode > 0) {
-            if ([20006, 20018, 20019, 30001].includes(errCode)) {
+            if ([20018, 20019, 30001].includes(errCode)) {
               throw new KgApiError('AUTH_EXPIRED', decoded.error_msg || '酷狗登录状态已过期', errCode)
             }
             this.client.log('warn', '[library] 删除酷狗自建歌单被网关拒绝', {
@@ -479,7 +479,7 @@ export class KugouLibraryApi {
 
         const errCode = Number(decoded?.error_code ?? decoded?.errcode ?? 0)
         if (decoded && typeof decoded === 'object' && errCode > 0) {
-          if ([20006, 20017, 20018, 20019, 30001].includes(errCode)) {
+          if ([20018, 20019, 30001].includes(errCode)) {
             throw new KgApiError('AUTH_EXPIRED', '酷狗云盘登录状态已过期', errCode)
           }
           this.client.log('warn', '[cloud] 酷狗个人云盘接口返回错误码', {

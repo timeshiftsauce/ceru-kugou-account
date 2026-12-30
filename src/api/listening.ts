@@ -493,9 +493,10 @@ export class KugouListeningService {
         session,
         credential,
         operation,
+        ignoreAuthExpiry: true,
       })
       .catch((err) => {
-        if (err instanceof KgApiError && (err.code === 'AUTH_EXPIRED' || err.code === 'PERMISSION_DENIED')) {
+        if (err instanceof KgApiError && err.code === 'PERMISSION_DENIED') {
           throw err
         }
         return null

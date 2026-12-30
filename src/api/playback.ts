@@ -465,6 +465,7 @@ export class KugouPlaybackApi {
             encryptType: conceptMode ? 'concept' : 'android',
             encryptKey: true,
             liteSignKey: conceptMode,
+            ignoreAuthExpiry: conceptMode,
             session,
             credential,
             operation,
@@ -474,7 +475,7 @@ export class KugouPlaybackApi {
             if (
               err &&
               typeof err === 'object' &&
-              (err.code === 'AUTH_EXPIRED' || err.code === 'PERMISSION_DENIED')
+              (err.code === 'PERMISSION_DENIED' || (!conceptMode && err.code === 'AUTH_EXPIRED'))
             ) {
               throw err
             }

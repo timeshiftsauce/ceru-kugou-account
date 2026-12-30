@@ -423,7 +423,7 @@ test('1. Artifact & Manifest: strict kg provider/account IDs, 8 qualities, Vue v
   try {
     const snap = harness.core.snapshot()
     assert.equal(snap.manifest.id, 'ceru.kugou-account')
-    assert.equal(snap.manifest.version, '1.0.1')
+    assert.equal(snap.manifest.version, '1.0.2')
     assert.equal(snap.manifest.manifestVersion, 3)
 
     // Strict platform ID requirement: must be `kg`
@@ -1452,6 +1452,13 @@ test('10. v1.0.0 Resilience Regression: 12h Proactive & Reactive Token Renewal, 
           }
         }
         if (req.url.includes('/v3/get_my_info')) {
+          if (forceIrrecoverableExpiry) {
+            return {
+              status: 200,
+              headers: {},
+              body: { status: 0, error_code: 20018, error_msg: 'token expired' },
+            }
+          }
           return {
             status: 200,
             headers: {},
@@ -1854,7 +1861,7 @@ test('11. v1.0.1 Desktop Bugfix Regression: Master/Atmos Enrichment, Pure-JS RSA
     )
 
     const allLogsText = JSON.stringify(sandboxHarness.logs)
-    assert.match(allLogsText, /\[boot\] 酷狗音乐插件 v1\.0\.1 已激活就绪/)
+    assert.match(allLogsText, /\[boot\] 酷狗音乐插件 v1\.0\.2 已激活就绪/)
     assert.match(allLogsText, /\[action:hub\.deleteKgPlaylist\] 完成/)
     assert.match(allLogsText, /\[action:hub\.fetchCloudTracks\] 完成/)
     assert.match(allLogsText, /\[action:hub\.deleteKgPlaylist\] 失败/)
@@ -1866,4 +1873,264 @@ test('11. v1.0.1 Desktop Bugfix Regression: Master/Atmos Enrichment, Pure-JS RSA
     await sandboxHarness.dispose()
   }
 })
+
+test('12. v1.0.2 Auth Survival Regression: Web QR Liveness Fallback, Lite t1/t2 Renewal, Concept appid=3116 Isolation, Downstream Sub-Service Auth Error Guard & Live Cookie Preference', async () => {
+  const code = await readFile(ARTIFACT_PATH, 'utf8')
+  const SAMPLE_HASH = 'F800E8ACBA2ACFAAD49C9E5BF3F69E3B'
+  let loginByTokenModes = []
+  let getMyInfoState = 'alive'
+  let cloudErrCode = 20018
+  let observedGatewayCookies = []
+  let observedCredentialAttachments = 0
+
+  // Scenario A: Aged 7h Web QR session (`plat=4`) where Android `/v5/login_by_token` rejects with 20018,
+  // Concept `appid=3116` `/v5/url` rejects with 20018, and Cloud Disk sub-service returns 20018,
+  // YET `/v3/get_my_info` confirms the user's 30-day QR token is STILL 100% ALIVE!
+  const agedSec = Math.floor(Date.now() / 1000) - 7 * 3600
+  const harness = await createPluginHarness(
+    code,
+    {},
+    {
+      initialAccountConnection: {
+        connectionId: 'conn-qr-survival-12',
+        accountId: 'kg',
+        expired: false,
+      },
+      initialVault: [
+        [
+          'conn-qr-survival-12',
+          {
+            id: 'cred-stale-vault-12',
+            kind: 'cookie',
+            secret: 'token=STALE_FROZEN_VAULT_TOKEN; userid=660012;',
+          },
+        ],
+      ],
+      initialStorage: [
+        [
+          'kg.deviceIds.v2',
+          {
+            dfid: '4X3Z1A2B3C4D5E6F7G8H9I0J',
+            mid: '12345678901234567890123456789012',
+            guid: '9f4e2a1b-3c5d-4e6f-8a9b-0c1d2e3f4a5b',
+            dev: 'A1B2C3D4E5',
+            mac: '02:00:00:12:34:56',
+            registeredAt: Date.now(),
+            dfidVerified: true,
+          },
+        ],
+        [
+          'kg.sessions.v1',
+          {
+            list: [
+              {
+                connectionId: 'conn-qr-survival-12',
+                boundPlatformId: '660012#conn-qr-',
+                userid: '660012',
+                token: 'LIVE_QR_30DAY_TOKEN_12',
+                t1: 'CONCEPT_SLIDING_T1_TICKET',
+                vipType: 6,
+                vipLevel: 'SVIP',
+                nickname: '保活测试用户',
+                loginType: 'qr',
+                tokenCreatedAt: agedSec,
+                cookieOverridden: false,
+                authExpired: false,
+                updatedAt: Date.now() - 7 * 3600 * 1000,
+              },
+            ],
+          },
+        ],
+      ],
+      httpHandler: async (req) => {
+        if (req.credential) {
+          observedCredentialAttachments += 1
+        }
+        if (req.headers?.Cookie) {
+          observedGatewayCookies.push(req.headers.Cookie)
+        }
+
+        if (req.url.includes('/v5/login_by_token')) {
+          const isLite = req.url.includes('appid=3116')
+          loginByTokenModes.push(isLite ? 'lite' : 'standard')
+          // Simulate Web QR token rejected by Android `/v5/login_by_token` with 20018
+          return {
+            status: 200,
+            headers: {},
+            body: { status: 0, error_code: 20018, error_msg: 'token invalid for android plat' },
+          }
+        }
+
+        if (req.url.includes('/v3/get_my_info')) {
+          if (getMyInfoState === 'alive') {
+            return {
+              status: 200,
+              headers: {},
+              body: {
+                status: 1,
+                error_code: 0,
+                data: { userid: 660012, nickname: '保活测试用户', user_type: 29 },
+              },
+            }
+          }
+          if (getMyInfoState === 'transient') {
+            return {
+              status: 200,
+              headers: {},
+              body: { status: 0, error_code: 20028, error_msg: '访问过于频繁，请稍后再试' },
+            }
+          }
+          return {
+            status: 200,
+            headers: {},
+            body: { status: 0, error_code: 20018, error_msg: 'token已过期，请重新登录' },
+          }
+        }
+
+        if (req.url.includes('/v2/get_res_privilege/lite')) {
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              status: 1,
+              error_code: 0,
+              data: [
+                {
+                  hash: SAMPLE_HASH,
+                  album_audio_id: 998877,
+                  relate_goods: [{ hash: SAMPLE_HASH, quality: '128', info: { filesize: 3200000 } }],
+                },
+              ],
+            },
+          }
+        }
+
+        if (req.url.includes('/v6/priv_url')) {
+          return { status: 200, headers: {}, body: { status: 0, error_code: 20001 } }
+        }
+
+        if (req.url.includes('/v5/url')) {
+          // Simulate Concept `appid=3116` (`pid=411`) returning 20018 for an `appid=1005` token,
+          // while Standard `appid=1005` (`pid=2`) succeeds!
+          if (req.url.includes('appid=3116')) {
+            return {
+              status: 200,
+              headers: {},
+              body: { status: 0, error_code: 20018, error_msg: 'token invalid for concept 3116' },
+            }
+          }
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              status: 1,
+              extName: 'mp3',
+              bitRate: 128000,
+              timeLength: 210,
+              url: ['https://trackercdn.kugou.com/standard_1005_stream.mp3'],
+            },
+          }
+        }
+
+        if (req.url.includes('/v1/get_list') && req.url.includes('mcloudservice.kugou.com')) {
+          // Sub-service returns 20018 even though usercenter confirmed session is alive!
+          const rawBytes = Buffer.from(
+            JSON.stringify({
+              status: 0,
+              error_code: cloudErrCode,
+              error_msg: 'cloud sub-service token mismatch',
+            }),
+            'utf8',
+          )
+          return {
+            status: 200,
+            headers: {},
+            body: Uint8Array.from(rawBytes).buffer,
+          }
+        }
+
+        if (req.url.includes('/v2/get_all_list')) {
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              status: 1,
+              error_code: 0,
+              data: {
+                info: [{ listid: 2, name: '我喜欢', count: 12, m_type: 0 }],
+              },
+            },
+          }
+        }
+
+        return { status: 200, headers: {}, body: { status: 1, error_code: 0, data: {} } }
+      },
+    },
+  )
+
+  try {
+    // 1. Startup validation on a 7h-old QR session triggers proactive refresh -> `/v5/login_by_token` tries standard + lite (because t1 exists),
+    // both return 20018, `/v3/get_my_info` confirms ALIVE -> session survives with 0 expired reports!
+    const validRes = await harness.invokeAccount('validate', [
+      {
+        id: 'conn-qr-survival-12',
+        credential: { id: 'cred-stale-vault-12', kind: 'cookie' },
+      },
+    ])
+    assert.equal(validRes.valid, true)
+    assert.equal(harness.reportedExpired.length, 0, 'Alive Web QR token must NEVER be marked expired when /v3/get_my_info succeeds')
+    assert.deepEqual(loginByTokenModes, ['standard', 'lite'], 'Presence of t1 must trigger Lite t1/t2 renewal fallback')
+
+    // 2. Stale Host Vault credential must NEVER be attached when live `session.token` is used!
+    assert.equal(observedCredentialAttachments, 0, 'Stale Host Vault credential must not shadow live session.token Cookie')
+    assert.ok(
+      observedGatewayCookies.every((c) => c.includes('token=LIVE_QR_30DAY_TOKEN_12')),
+      'All authenticated requests must send live session.token in Cookie header',
+    )
+
+    // 3. Concept `appid=3116` `/v5/url` returning 20018 must gracefully fall back to `appid=1005` `/v5/url` WITHOUT dropping login!
+    const playRes = await harness.core.invokeProvider('kg', 'tracks.resolve', [
+      { scope: 'provider', providerId: 'kg', kind: 'track', id: SAMPLE_HASH },
+      '128k',
+    ])
+    assertResolveResult(playRes)
+    assert.equal(playRes.ok, true)
+    assert.equal(playRes.url, 'https://trackercdn.kugou.com/standard_1005_stream.mp3')
+
+    // 4. Sub-service (`hub.fetchCloudTracks`) throwing `AUTH_EXPIRED` (20018) triggers `withAuthRetry` ->
+    // `refreshSession` proves session is ALIVE via `/v3/get_my_info` -> retried cloud call still throws ->
+    // MUST NOT call `handleIrrecoverableAuthExpiry` or log out the user!
+    await assert.rejects(
+      () => harness.core.invokeAction('hub.fetchCloudTracks', { page: 1, pagesize: 10 }),
+      /云盘登录状态已过期/,
+    )
+    const hubAfterCloudErr = await harness.core.invokeAction('hub.state', { activeTab: 'library' })
+    assert.equal(hubAfterCloudErr.signedIn, true, 'Downstream sub-service error after alive refresh must NEVER drop global login!')
+    assert.equal(hubAfterCloudErr.authExpired, false)
+    assert.equal(harness.reportedExpired.length, 0)
+
+    // 5. Transient `20028` rate-limit on `/v3/get_my_info` during reactive retry MUST preserve login (`signedIn: true`)!
+    getMyInfoState = 'transient'
+    await assert.rejects(
+      () => harness.core.invokeAction('hub.fetchCloudTracks', { page: 1, pagesize: 10 }),
+    )
+    const hubAfterRateLimit = await harness.core.invokeAction('hub.state', { activeTab: 'library' })
+    assert.equal(hubAfterRateLimit.signedIn, true, 'Transient 20028 rate-limit must NEVER drop login!')
+    assert.equal(harness.reportedExpired.length, 0)
+
+    // 6. Finally, when BOTH `/v5/login_by_token` AND `/v3/get_my_info` explicitly return `20018` token expired,
+    // the session transitions cleanly to `authExpired: true` and opens the relogin modal!
+    getMyInfoState = 'expired'
+    await assert.rejects(
+      () => harness.core.invokeAction('hub.fetchCloudTracks', { page: 1, pagesize: 10 }),
+    )
+    const hubAfterTrueExpiry = await harness.core.invokeAction('hub.state', { activeTab: 'library' })
+    assert.equal(hubAfterTrueExpiry.signedIn, false)
+    assert.equal(hubAfterTrueExpiry.authExpired, true)
+    assert.ok(harness.openedPages.includes('login'), 'True confirmed expiry must open relogin modal')
+  } finally {
+    await harness.dispose()
+  }
+})
+
 
