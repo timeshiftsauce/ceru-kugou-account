@@ -423,7 +423,7 @@ test('1. Artifact & Manifest: strict kg provider/account IDs, 8 qualities, Vue v
   try {
     const snap = harness.core.snapshot()
     assert.equal(snap.manifest.id, 'ceru.kugou-account')
-    assert.equal(snap.manifest.version, '1.0.4')
+    assert.equal(snap.manifest.version, '1.0.5')
     assert.equal(snap.manifest.manifestVersion, 3)
 
     // Strict platform ID requirement: must be `kg`
@@ -1861,7 +1861,7 @@ test('11. v1.0.1 Desktop Bugfix Regression: Master/Atmos Enrichment, Pure-JS RSA
     )
 
     const allLogsText = JSON.stringify(sandboxHarness.logs)
-    assert.match(allLogsText, /\[boot\] 酷狗音乐插件 v1\.0\.4 已激活就绪/)
+    assert.match(allLogsText, /\[boot\] 酷狗音乐插件 v1\.0\.5 已激活就绪/)
     assert.match(allLogsText, /\[action:hub\.deleteKgPlaylist\] 完成/)
     assert.match(allLogsText, /\[action:hub\.fetchCloudTracks\] 完成/)
     assert.match(allLogsText, /\[action:hub\.deleteKgPlaylist\] 失败/)
@@ -2597,3 +2597,313 @@ test('14. v1.0.4 Playlist & Cloud Track Title Audio Extension Stripping (.mp3/.f
     await harness.dispose()
   }
 })
+
+test('15. v1.0.5 Production Log Regressions: 1005 vs 3116 Grade Edition Matching, No Duplicate HTTP Fallback, Truthful Ledger on 20018, Lyrics errcode=200 Silence, Locked get_my_info clienttime & Redundant Artist Prefix Stripping', async () => {
+  const code = await readFile(ARTIFACT_PATH, 'utf8')
+  const H1 = '11223344556677889900AABBCCDDEEFF'
+  const H2 = 'FFEEDDCCBBAA00998877665544332211'
+
+  const stdSession = {
+    connectionId: 'conn-prod-1005',
+    boundPlatformId: '1839570187#conn-prod',
+    userid: '1839570187',
+    token: 'TOKEN_STD_1005_SVIP',
+    vipType: 6,
+    nickname: 'SVIP听众',
+    vipLevel: 'SVIP',
+    loginType: 'qr',
+    tokenCreatedAt: Math.floor(Date.now() / 1000) - 60,
+    updatedAt: Date.now(),
+  }
+
+  let gradeRejectAll = false
+  let tokenEditionOnServer = '1005' // Switchable to '3116' to verify automatic cross-edition fallback!
+  let serverSec1005 = 67339
+  let serverSec3116 = 65397
+  let youthUploadCalls = 0
+  let youthListenCalls = 0
+  let directHttpGradeFallbacks = 0
+  const gradeReportAppIds = []
+  const getMyInfoTimeChecks = []
+
+  const harness = await createPluginHarness(
+    code,
+    {},
+    {
+      initialAccountConnection: { connectionId: 'conn-prod-1005', expired: false },
+      initialVault: [['conn-prod-1005', { kind: 'credential', id: 'cred-prod-1005' }]],
+      initialStorage: [['kg.sessions.v1', { list: [stdSession] }]],
+      httpHandler: async (req) => {
+        if (req.url.includes('/v3/get_my_info')) {
+          const u = new URL(req.url)
+          const b = typeof req.body === 'string' ? JSON.parse(req.body) : req.body
+          getMyInfoTimeChecks.push({
+            queryClientTime: Number(u.searchParams.get('clienttime')),
+            bodyVisitTime: Number(b?.visit_time),
+          })
+          return {
+            status: 200,
+            headers: {},
+            body: { status: 1, error_code: 0, data: { nickname: 'SVIP听众' } },
+          }
+        }
+
+        if (req.url.includes('lyrics.kugou.com/v1/search')) {
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              status: 200,
+              errcode: 200,
+              errmsg: 'OK',
+              candidates: [],
+            },
+          }
+        }
+
+        if (req.url.includes('/playhistory/v1/upload_songs')) {
+          return { status: 200, headers: {}, body: { status: 1, error_code: 0, data: {} } }
+        }
+
+        if (req.url.includes('/playhistory/youth/v1/upload_songs')) {
+          youthUploadCalls++
+          return {
+            status: 200,
+            headers: {},
+            body: { status: 0, error_code: 20017, error_msg: 'token appid mismatch' },
+          }
+        }
+
+        if (req.url.includes('/youth/v2/report/listen_song')) {
+          youthListenCalls++
+          return {
+            status: 200,
+            headers: {},
+            body: { status: 0, error_code: 51002, error_msg: 'concept token required' },
+          }
+        }
+
+        if (req.url.includes('/v2/get_grade_info')) {
+          if (req.url.startsWith('http://userinfo.user.kugou.com')) {
+            directHttpGradeFallbacks++
+          }
+          const b = typeof req.body === 'string' ? JSON.parse(req.body) : req.body
+          const reqAppId = String(b?.appid || '')
+          const isReport = b && b.diff_sec != null
+
+          if (!isReport) {
+            const dSec = reqAppId === '1005' ? serverSec1005 : serverSec3116
+            return {
+              status: 200,
+              headers: {},
+              body: {
+                status: 1,
+                error_code: 0,
+                data: {
+                  d_sec: dSec,
+                  duration: Math.floor(dSec / 60),
+                  p_grade: 2,
+                  p_current_point: 1556,
+                  p_grade_point: 300,
+                  p_next_grade_point: 3000,
+                },
+              },
+            }
+          }
+
+          gradeReportAppIds.push(reqAppId)
+          if (gradeRejectAll || reqAppId !== tokenEditionOnServer) {
+            return {
+              status: 200,
+              headers: {},
+              body: { status: 0, error_code: 20018, error_msg: 'token edition mismatch' },
+            }
+          }
+
+          if (reqAppId === '1005') {
+            serverSec1005 = Math.max(serverSec1005, Number(b.d_sec)) + Number(b.diff_sec)
+          } else {
+            serverSec3116 = Math.max(serverSec3116, Number(b.d_sec)) + Number(b.diff_sec)
+          }
+          const nextSec = reqAppId === '1005' ? serverSec1005 : serverSec3116
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              status: 1,
+              error_code: 0,
+              data: {
+                d_sec: nextSec,
+                duration: Math.floor(nextSec / 60),
+                p_grade: 2,
+              },
+            },
+          }
+        }
+
+        return { status: 200, headers: {}, body: { status: 1, error_code: 0, data: {} } }
+      },
+    },
+  )
+
+  try {
+    // 1. `/v3/get_my_info` locks query `clienttime` to body `visit_time`
+    const validRes = await harness.invokeAccount('validate', [
+      { id: 'conn-prod-1005', credential: { id: 'cred-prod-1005', kind: 'cookie' } },
+    ])
+    assert.equal(validRes.valid, true)
+    assert.ok(getMyInfoTimeChecks.length >= 1)
+    for (const chk of getMyInfoTimeChecks) {
+      assert.equal(
+        chk.queryClientTime,
+        chk.bodyVisitTime,
+        'Query clienttime must be locked to body visit_time to prevent second-boundary errCode=20006',
+      )
+    }
+
+    // 2. `lyrics.kugou.com/v1/search` with `{ status: 200, errcode: 200, errmsg: "OK" }` logs ZERO warn!
+    const warnBeforeLyrics = harness.logs.filter((l) => l.level === 'warn').length
+    await harness.core.invokeProvider('kg', 'tracks.lyrics', [
+      {
+        scope: 'provider',
+        providerId: 'kg',
+        kind: 'track',
+        id: H1,
+        data: { hash: H1, mixsongid: 32086078, song: { name: 'For The Love Of God', durationMs: 234000 } },
+      },
+    ])
+    const warnAfterLyrics = harness.logs.filter((l) => l.level === 'warn').length
+    assert.equal(
+      warnAfterLyrics,
+      warnBeforeLyrics,
+      'lyrics.kugou.com errcode=200 OK must NOT emit business error warning',
+    )
+
+    // 3. Cold-start track with redundant `"Artist - Title"` prefix + `1005` token:
+    //    - Strips leading `"Josh Turner、Ricky Skaggs - "` from scrobble title
+    //    - Uses `appid='1005'` for `/v2/get_grade_info` (succeeds with 0 warnings!)
+    //    - Probes `3116` youth endpoints silently once (0 warnings) and skips them on Track 2!
+    await harness.emitHostEvent('player.changed', {
+      status: 'playing',
+      positionMs: 0,
+      durationMs: 234000,
+      track: {
+        ref: { scope: 'provider', providerId: 'kg', kind: 'track', id: H1, data: { mixsongid: 32086078 } },
+        title: 'Josh Turner、Ricky Skaggs - For The Love Of God (Album Version)',
+        subtitle: 'Josh Turner、Ricky Skaggs',
+        durationMs: 234000,
+      },
+    })
+    for (const pos of [1000, 2000, 3000, 4000]) {
+      await harness.emitHostEvent('player.progress', { positionMs: pos, durationMs: 234000 })
+    }
+    await new Promise((r) => setTimeout(r, 120))
+    assert.equal(youthUploadCalls, 1, 'First track probes Concept youth playhistory once')
+    assert.equal(youthListenCalls, 1, 'First track probes Concept youth listen_song once')
+
+    await harness.emitHostEvent('track.finished', {
+      track: {
+        title: 'Josh Turner、Ricky Skaggs - For The Love Of God (Album Version)',
+        artist: 'Josh Turner、Ricky Skaggs',
+        source: 'kg',
+      },
+      playedMs: 45000,
+      durationMs: 234000,
+      completed: true,
+    })
+    for (let i = 0; i < 30 && gradeReportAppIds.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 40))
+    }
+    await new Promise((r) => setTimeout(r, 60))
+
+    assert.deepEqual(gradeReportAppIds, ['1005'], '1005 session must report grade duration via appid=1005')
+    assert.equal(serverSec1005, 67339 + 45)
+    assert.equal(directHttpGradeFallbacks, 0, 'Must NOT duplicate-retry http://userinfo.user.kugou.com when gateway responded')
+
+    const hubState1 = await harness.core.invokeAction('hub.state', { activeTab: 'report' })
+    assert.equal(
+      hubState1.scrobbleStatus.lastTrackTitle,
+      'For The Love Of God (Album Version)',
+      'Redundant leading "Artist - " prefix must be stripped from scrobble title',
+    )
+    assert.equal(hubState1.scrobbleStatus.serverBaseDurationSec, 67384)
+
+    // 4. Second track on the same `1005` token must NOT call `3116` youth endpoints again!
+    //    Also simulate `gradeRejectAll = true` (`20018` rejection) -> MUST NOT retry `http://userinfo.user.kugou.com`
+    //    and MUST NOT falsely increment `serverBaseDurationSec` beyond `67384`!
+    gradeRejectAll = true
+    const beforeRejectCount = gradeReportAppIds.length
+    await harness.emitHostEvent('player.changed', {
+      status: 'playing',
+      positionMs: 0,
+      durationMs: 200000,
+      track: {
+        ref: { scope: 'provider', providerId: 'kg', kind: 'track', id: H2, data: { mixsongid: 68168045 } },
+        title: 'Night Light',
+        subtitle: 'Sara Evans',
+        durationMs: 200000,
+      },
+    })
+    for (const pos of [1000, 2000, 3000, 4000]) {
+      await harness.emitHostEvent('player.progress', { positionMs: pos, durationMs: 200000 })
+    }
+    await new Promise((r) => setTimeout(r, 120))
+    assert.equal(youthUploadCalls, 1, 'Subsequent tracks on 1005 token must skip unsupported 3116 youth upload')
+    assert.equal(youthListenCalls, 1, 'Subsequent tracks on 1005 token must skip unsupported 3116 youth listen_song')
+
+    await harness.emitHostEvent('track.finished', {
+      track: { title: 'Night Light', artist: 'Sara Evans', source: 'kg' },
+      playedMs: 50000,
+      durationMs: 200000,
+      completed: true,
+    })
+    for (let i = 0; i < 30 && gradeReportAppIds.length <= beforeRejectCount + 1; i++) {
+      await new Promise((r) => setTimeout(r, 40))
+    }
+    await new Promise((r) => setTimeout(r, 60))
+
+    assert.equal(
+      directHttpGradeFallbacks,
+      0,
+      'Business error JSON from gateway must NEVER trigger duplicate direct HTTP retry',
+    )
+    const hubStateAfterReject = await harness.core.invokeAction('hub.state', { activeTab: 'report' })
+    assert.equal(
+      hubStateAfterReject.scrobbleStatus.serverBaseDurationSec,
+      67384,
+      'Rejected grade duration report must NEVER falsely inflate serverBaseDurationSec in memory',
+    )
+
+    // 5. Verify a Concept `3116` Cookie session automatically falls back from `1005` (`20018`) to `3116` and succeeds!
+    gradeRejectAll = false
+    tokenEditionOnServer = '3116'
+    gradeReportAppIds.length = 0
+    await harness.core.invokeAction('login.submitCookie', {
+      cookie: 'userid=1839570187; token=TOKEN_CONCEPT_3116_COOKIE',
+    })
+    await harness.emitHostEvent('track.finished', {
+      track: {
+        ref: { scope: 'provider', providerId: 'kg', kind: 'track', id: H2, data: { mixsongid: 68168045 } },
+        title: 'Night Light',
+        subtitle: 'Sara Evans',
+        source: 'kg',
+      },
+      playedMs: 60000,
+      durationMs: 200000,
+      completed: true,
+    })
+    for (let i = 0; i < 30 && gradeReportAppIds.length < 2; i++) {
+      await new Promise((r) => setTimeout(r, 40))
+    }
+    await new Promise((r) => setTimeout(r, 60))
+    assert.deepEqual(
+      gradeReportAppIds,
+      ['1005', '3116'],
+      '3116 Cookie token must probe 1005 silently once, fall back to 3116, and succeed!',
+    )
+    assert.equal(serverSec3116, 65397 + 60)
+  } finally {
+    await harness.dispose()
+  }
+})
+

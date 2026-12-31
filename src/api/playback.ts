@@ -723,6 +723,7 @@ export class KugouPlaybackApi {
         params: searchParams,
         encryptType: 'android',
         clearDefaultParams: true,
+        allowErrorCodes: [200],
         operation,
       })
       .catch(() => null)
@@ -748,6 +749,7 @@ export class KugouPlaybackApi {
           charset: 'utf8',
         },
         encryptType: 'android',
+        allowErrorCodes: [200],
         operation,
       })
       .catch(() => null)

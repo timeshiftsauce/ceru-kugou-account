@@ -633,8 +633,10 @@ export class KugouClient {
 
     const errCode = Number(parsed?.error_code ?? parsed?.errcode ?? parsed?.err_code ?? 0)
     const errMsg = String(parsed?.error_msg || parsed?.errmsg || parsed?.error || parsed?.msg || '')
+    const isHttpStyleOk =
+      errCode === 200 && (Number(parsed?.status) === 200 || /^ok$/i.test(errMsg.trim()))
 
-    if (errCode !== 0 && !(options.allowErrorCodes || []).includes(errCode)) {
+    if (errCode !== 0 && !isHttpStyleOk && !(options.allowErrorCodes || []).includes(errCode)) {
       const suppressAuthExpiry = Boolean(options.ignoreAuthExpiry || isConcept)
       if (!suppressAuthExpiry && (AUTH_EXPIRED_CODES.has(errCode) || AUTH_EXPIRED_MSG_RE.test(errMsg))) {
         this.log('warn', `[http] ${method} ${displayPath} 登录态失效 (errCode=${errCode})`, {

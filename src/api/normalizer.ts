@@ -123,6 +123,51 @@ export function splitFileNameTitle(
   return { title: clean, artist: fallbackArtist || '未知歌手' }
 }
 
+function normalizeArtistTokens(raw: string): string[] {
+  return raw
+    .split(/[、/&,]+/)
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)
+}
+
+/**
+ * Strips a redundant leading `"${artist} - "` prefix from `title` when upstream fields
+ * (or cold-start player snapshots) embed `"Artist - SongTitle"` inside `songname` / `title`,
+ * without touching legitimate hyphenated titles whose prefix does not match the song's artist.
+ */
+export function stripRedundantArtistPrefix(
+  rawTitle: unknown,
+  artistHint = '',
+  artistNames: string[] = [],
+): string {
+  const clean = stripAudioFileExtension(rawTitle)
+  if (!clean) return ''
+  const idx = clean.indexOf(' - ')
+  if (idx <= 0) return clean
+  const left = clean.slice(0, idx).trim()
+  const right = stripAudioFileExtension(clean.slice(idx + 3))
+  if (!left || !right) return clean
+
+  const knownSet = new Set<string>([
+    ...normalizeArtistTokens(artistHint),
+    ...artistNames.flatMap((n) => normalizeArtistTokens(n)),
+  ])
+  knownSet.delete('未知歌手')
+  if (knownSet.size === 0) return clean
+
+  const leftLower = left.toLowerCase()
+  const hintLower = artistHint.trim().toLowerCase()
+  if (hintLower && hintLower !== '未知歌手' && leftLower === hintLower) {
+    return right
+  }
+
+  const leftTokens = normalizeArtistTokens(left)
+  if (leftTokens.length > 0 && leftTokens.every((tok) => knownSet.has(tok))) {
+    return right
+  }
+  return clean
+}
+
 /**
  * Applies `relate_goods` quality items from `/v2/get_res_privilege/lite` (or search/detail payloads)
  * onto a track's `qualityHashes` & `qualitySizes`, unlocking `atmos` (`viper_atmos`),
@@ -340,6 +385,15 @@ export function normalizeKgSong(raw: any, opts?: { cloud?: boolean }): Normalize
   }
   if (rawArtists.length === 0) {
     rawArtists.push({ id: '', name: '未知歌手' })
+  }
+
+  if (title && title !== '未知歌曲') {
+    title =
+      stripRedundantArtistPrefix(
+        title,
+        parsedArtist,
+        rawArtists.map((a) => a.name),
+      ) || title
   }
 
   const msCandidate = Number(

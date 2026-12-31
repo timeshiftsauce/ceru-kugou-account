@@ -6,6 +6,9 @@ import type {
   PluginContext,
 } from '@shiqianjiang/ceru-plugin-sdk'
 import {
+  KG_ANDROID_SALT,
+  KG_APPID,
+  KG_CLIENTVER,
   KG_CONCEPT_APPID,
   KG_CONCEPT_CLIENTVER,
   KG_CONCEPT_SALT,
@@ -33,6 +36,7 @@ import {
   getCachedTrackByHash,
   normalizeKgSong,
   stripAudioFileExtension,
+  stripRedundantArtistPrefix,
   toHubTrack,
   toSdkTrackItem,
 } from './normalizer.js'
@@ -43,6 +47,22 @@ const MAX_LOCAL_RECENT = 60
 const START_REPORT_DELAY_MS = 3500
 const PERIODIC_CHECKPOINT_MS = 45_000
 const DEPARTED_RECONCILE_WINDOW_MS = 20_000
+
+type KgGradeEdition = 'standard' | 'lite'
+
+interface GradeLedgerState {
+  ledgerSec: number
+  lastServerSec: number
+  unconfirmedCount: number
+}
+
+interface GradeRpcOutcome {
+  accepted: boolean
+  errCode: number
+  errMsg: string
+  edition: KgGradeEdition
+  grade: GradeQueryResult | null
+}
 
 export interface TrackPlaybackSnapshot {
   hash: string
@@ -109,6 +129,9 @@ export class KugouListeningService {
   private flushChain: Promise<void> = Promise.resolve()
   private readonly snapshotByHash = new Map<string, TrackPlaybackSnapshot>()
   private readonly snapshotByLabel = new Map<string, TrackPlaybackSnapshot>()
+  private readonly gradeEditionByToken = new Map<string, KgGradeEdition>()
+  private readonly unsupportedConceptTokens = new Set<string>()
+  private readonly gradeLedgerByUser = new Map<string, GradeLedgerState>()
   private lastKnownKgTrack: TrackPlaybackSnapshot | null = null
   private onStatusChange?: (status: KgScrobbleStatus) => void
   private scrobbleStatus: KgScrobbleStatus = {
@@ -130,6 +153,7 @@ export class KugouListeningService {
   }
 
   resetAccountState(): void {
+    this.gradeLedgerByUser.clear()
     this.scrobbleStatus = {
       ...this.scrobbleStatus,
       serverBaseDurationSec: undefined,
@@ -213,10 +237,17 @@ export class KugouListeningService {
         tracks?: NormalizedTrackInfo[]
       } | null
       if (Array.isArray(savedRecent?.tracks)) {
-        this.localRecent = savedRecent.tracks.slice(0, MAX_LOCAL_RECENT).map((t) => ({
-          ...t,
-          title: stripAudioFileExtension(t.title) || t.title,
-        }))
+        this.localRecent = savedRecent.tracks.slice(0, MAX_LOCAL_RECENT).map((t) => {
+          const artistNames = Array.isArray(t.artists) ? t.artists.map((a) => a.name) : []
+          const cleanedTitle =
+            stripRedundantArtistPrefix(t.title, artistNames.join('、'), artistNames) ||
+            stripAudioFileExtension(t.title) ||
+            t.title
+          return {
+            ...t,
+            title: cleanedTitle,
+          }
+        })
       }
       const savedDaily = (await this.ctx.storage.get(STORAGE_DAILY_SEC_KEY)) as {
         date?: string
@@ -279,14 +310,6 @@ export class KugouListeningService {
           (/^\d+$/.test(rawId) ? rawId : 0),
       ) || 0
 
-    const title = stripAudioFileExtension(
-      trackInput.title ||
-        trackInput.name ||
-        rawData.song?.name ||
-        cached?.title ||
-        '',
-    )
-
     const artistList: string[] = Array.isArray(trackInput.metadata?.artists)
       ? trackInput.metadata.artists.filter(Boolean).map(String)
       : Array.isArray(trackInput.artists)
@@ -304,6 +327,16 @@ export class KugouListeningService {
         artistList.join('、') ||
         '',
     ).trim()
+
+    const rawTitleCandidate =
+      trackInput.title ||
+      trackInput.name ||
+      rawData.song?.name ||
+      cached?.title ||
+      ''
+    const title =
+      stripRedundantArtistPrefix(rawTitleCandidate, artist, artistList) ||
+      stripAudioFileExtension(rawTitleCandidate)
 
     const artworkUrl = String(
       trackInput.metadata?.artworkUrl ||
@@ -385,8 +418,9 @@ export class KugouListeningService {
     if (remembered) return remembered
 
     // 2. Host `ListeningTrack` (`{ title, artist, source: 'kg' }` on `track.started` / `track.finished`)
-    const title = String(track.title || track.name || '').trim()
     const artist = String(track.artist || track.subtitle || track.singer || '').trim()
+    const rawTitle = String(track.title || track.name || '').trim()
+    const title = stripRedundantArtistPrefix(rawTitle, artist) || stripAudioFileExtension(rawTitle)
     if (title) {
       const matched =
         this.snapshotByLabel.get(makeLabelKey(title, artist)) ||
@@ -896,6 +930,25 @@ export class KugouListeningService {
       .catch(() => {})
   }
 
+  private resolveInitialGradeEdition(session: KgSessionRecord): KgGradeEdition {
+    const cached = session.token ? this.gradeEditionByToken.get(session.token) : undefined
+    if (cached) return cached
+    return 'standard'
+  }
+
+  private canUseConceptYouthEndpoints(session: KgSessionRecord): boolean {
+    if (!session.token) return false
+    return !this.unsupportedConceptTokens.has(session.token)
+  }
+
+  private noteConceptYouthResponse(session: KgSessionRecord, res: any): void {
+    if (!session.token || !res || typeof res !== 'object') return
+    const errCode = Number(res.error_code ?? res.errcode ?? res.err_code ?? 0)
+    if (errCode === 20017 || errCode === 20018 || errCode === 51002) {
+      this.unsupportedConceptTokens.add(session.token)
+    }
+  }
+
   private async flushScrobbleCheckpoint(
     play: ActivePlaySession,
     operation: OperationContext,
@@ -919,6 +972,9 @@ export class KugouListeningService {
 
     try {
       const mixsongid = await this.resolvePlayMixSongId(play, operation)
+      let gradeAccepted = deltaSec < 5
+      let gradeRejectCode = 0
+      let usedEdition: KgGradeEdition = this.resolveInitialGradeEdition(session)
 
       await this.auth.withAuthRetry(operation, async ({ session: sess, credential }) => {
         if (!sess) return
@@ -935,20 +991,49 @@ export class KugouListeningService {
         const gradeTask =
           deltaSec >= 5
             ? (async () => {
-                const gradeInfo = await this.queryOrReportGradeInfo(sess, credential, operation)
+                const queryOutcome = await this.queryOrReportGradeInfo(sess, credential, operation)
+                usedEdition = queryOutcome.edition
+                const gradeInfo = queryOutcome.grade
                 const serverBase = gradeInfo?.durationSec
-                const cachedBase = this.scrobbleStatus.serverBaseDurationSec
-                const baseSec =
-                  serverBase !== undefined && cachedBase !== undefined
-                    ? Math.max(serverBase, cachedBase)
-                    : (serverBase ?? cachedBase)
 
                 if (gradeInfo?.level) {
                   this.scrobbleStatus.serverGradeLevel = gradeInfo.level
                 }
 
+                let baseSec: number | undefined
+                if (serverBase !== undefined && serverBase >= 0) {
+                  const prevLedger = this.gradeLedgerByUser.get(sess.userid)
+                  let nextLedger: GradeLedgerState
+                  if (!prevLedger || serverBase >= prevLedger.ledgerSec) {
+                    nextLedger = {
+                      ledgerSec: serverBase,
+                      lastServerSec: serverBase,
+                      unconfirmedCount: 0,
+                    }
+                  } else if (serverBase > prevLedger.lastServerSec) {
+                    nextLedger = {
+                      ledgerSec: prevLedger.ledgerSec,
+                      lastServerSec: serverBase,
+                      unconfirmedCount: 0,
+                    }
+                  } else if (prevLedger.unconfirmedCount >= 2) {
+                    nextLedger = {
+                      ledgerSec: serverBase,
+                      lastServerSec: serverBase,
+                      unconfirmedCount: prevLedger.unconfirmedCount,
+                    }
+                  } else {
+                    nextLedger = { ...prevLedger }
+                  }
+                  this.gradeLedgerByUser.set(sess.userid, nextLedger)
+                  baseSec = nextLedger.ledgerSec
+                  this.scrobbleStatus.serverBaseDurationSec = nextLedger.ledgerSec
+                } else {
+                  baseSec = this.scrobbleStatus.serverBaseDurationSec
+                }
+
                 if (baseSec !== undefined && baseSec >= 0) {
-                  const updatedGrade = await this.queryOrReportGradeInfo(
+                  const reportOutcome = await this.queryOrReportGradeInfo(
                     sess,
                     credential,
                     operation,
@@ -957,12 +1042,44 @@ export class KugouListeningService {
                       diff_sec: deltaSec,
                     },
                   )
-                  this.scrobbleStatus.serverBaseDurationSec =
-                    updatedGrade && updatedGrade.durationSec >= baseSec + deltaSec
-                      ? updatedGrade.durationSec
-                      : baseSec + deltaSec
-                  if (updatedGrade?.level) {
-                    this.scrobbleStatus.serverGradeLevel = updatedGrade.level
+                  usedEdition = reportOutcome.edition
+                  if (reportOutcome.accepted) {
+                    gradeAccepted = true
+                    const updatedGrade = reportOutcome.grade
+                    const returnedSec = updatedGrade?.durationSec
+                    if (
+                      returnedSec !== undefined &&
+                      (reportOutcome.edition !== queryOutcome.edition ||
+                        returnedSec >= baseSec + deltaSec)
+                    ) {
+                      this.gradeLedgerByUser.set(sess.userid, {
+                        ledgerSec: returnedSec,
+                        lastServerSec: returnedSec,
+                        unconfirmedCount: 0,
+                      })
+                      this.scrobbleStatus.serverBaseDurationSec = returnedSec
+                    } else {
+                      const prevLedger = this.gradeLedgerByUser.get(sess.userid)
+                      const nextUnconfirmed = (prevLedger?.unconfirmedCount ?? 0) + 1
+                      const observedServerSec = returnedSec ?? serverBase ?? baseSec
+                      const nextLedgerSec =
+                        nextUnconfirmed <= 2 ? baseSec + deltaSec : observedServerSec
+                      this.gradeLedgerByUser.set(sess.userid, {
+                        ledgerSec: nextLedgerSec,
+                        lastServerSec: observedServerSec,
+                        unconfirmedCount: nextUnconfirmed,
+                      })
+                      this.scrobbleStatus.serverBaseDurationSec = nextLedgerSec
+                    }
+                    if (updatedGrade?.level) {
+                      this.scrobbleStatus.serverGradeLevel = updatedGrade.level
+                    }
+                  } else {
+                    gradeAccepted = false
+                    gradeRejectCode = reportOutcome.errCode
+                    if (serverBase !== undefined && serverBase >= 0) {
+                      this.scrobbleStatus.serverBaseDurationSec = serverBase
+                    }
                   }
                 }
               })()
@@ -986,15 +1103,31 @@ export class KugouListeningService {
         lastError: undefined,
       }
       this.emitStatusChange()
-      this.client.log('info', '[scrobble] 已向酷狗云端同步听歌记录与等级时长', {
-        title: play.title,
-        mixsongid,
-        deltaSec,
-        totalSec: Math.round(totalPlayedMs / 1000),
-        baseSec: this.scrobbleStatus.serverBaseDurationSec ?? 0,
-        level: this.scrobbleStatus.serverGradeLevel ?? 0,
-        trigger,
-      })
+
+      if (gradeAccepted) {
+        this.client.log('info', '[scrobble] 已向酷狗云端同步听歌记录与等级时长', {
+          title: play.title,
+          mixsongid,
+          deltaSec,
+          totalSec: Math.round(totalPlayedMs / 1000),
+          baseSec: this.scrobbleStatus.serverBaseDurationSec ?? 0,
+          level: this.scrobbleStatus.serverGradeLevel ?? 0,
+          edition: usedEdition,
+          trigger,
+        })
+      } else {
+        this.client.log('warn', '[scrobble] 酷狗云端在听历史已同步，等级时长增量未被上游记账', {
+          title: play.title,
+          mixsongid,
+          deltaSec,
+          totalSec: Math.round(totalPlayedMs / 1000),
+          baseSec: this.scrobbleStatus.serverBaseDurationSec ?? 0,
+          level: this.scrobbleStatus.serverGradeLevel ?? 0,
+          edition: usedEdition,
+          gradeErrCode: gradeRejectCode || undefined,
+          trigger,
+        })
+      }
     } catch (err) {
       if (deltaSec >= 5) {
         play.reportedMs = Math.max(0, play.reportedMs - deltaSec * 1000)
@@ -1020,6 +1153,30 @@ export class KugouListeningService {
     const nowSec = Math.floor(Date.now() / 1000)
     const numUid = Number(sess.userid) || sess.userid
     const device = this.client.getDevice()
+    const useConcept = this.canUseConceptYouthEndpoints(sess)
+
+    const stdTask = this.client
+      .request<any>({
+        path: '/playhistory/v1/upload_songs',
+        method: 'POST',
+        params: { plat: 3 },
+        data: {
+          songs: [{ mxid: mixsongid, op: 1, ot: nowSec, pc: 1 }],
+          token: sess.token,
+          userid: numUid,
+        },
+        session: sess,
+        credential,
+        operation,
+        silentPermission: true,
+        ignoreAuthExpiry: true,
+      })
+      .catch(() => null)
+
+    if (!useConcept) {
+      const stdRes = await stdTask
+      return Boolean(stdRes && Number(stdRes.status ?? 1) !== 0)
+    }
 
     const youthData = {
       songs: [{ mxid: mixsongid, ot: nowSec, pc: 1, op: 1 }],
@@ -1037,24 +1194,8 @@ export class KugouListeningService {
     }
     youthQuery.signature = signatureAndroidParams(youthQuery, JSON.stringify(youthData), true)
 
-    const [stdRes, youthRes] = await Promise.all([
-      this.client
-        .request<any>({
-          path: '/playhistory/v1/upload_songs',
-          method: 'POST',
-          params: { plat: 3 },
-          data: {
-            songs: [{ mxid: mixsongid, op: 1, ot: nowSec, pc: 1 }],
-            token: sess.token,
-            userid: numUid,
-          },
-          session: sess,
-          credential,
-          operation,
-          silentPermission: true,
-          ignoreAuthExpiry: true,
-        })
-        .catch(() => null),
+    const [stdRes, youthRes, listenSongRes] = await Promise.all([
+      stdTask,
       this.client
         .request<any>({
           path: '/playhistory/youth/v1/upload_songs',
@@ -1072,6 +1213,7 @@ export class KugouListeningService {
           operation,
           silentPermission: true,
           ignoreAuthExpiry: true,
+          allowErrorCodes: [20017, 20018, 51002],
         })
         .catch(() => null),
       this.client
@@ -1090,125 +1232,28 @@ export class KugouListeningService {
           operation,
           silentPermission: true,
           ignoreAuthExpiry: true,
+          allowErrorCodes: [20017, 20018, 51002],
         })
         .catch(() => null),
     ])
 
-    const stdOk = Boolean(stdRes && Number(stdRes.status ?? 1) !== 0)
-    const youthOk = Boolean(youthRes && Number(youthRes.status ?? 1) !== 0)
+    this.noteConceptYouthResponse(sess, youthRes)
+    this.noteConceptYouthResponse(sess, listenSongRes)
+
+    const stdOk = Boolean(
+      stdRes &&
+        Number(stdRes.status ?? 1) !== 0 &&
+        Number(stdRes.error_code ?? stdRes.errcode ?? 0) === 0,
+    )
+    const youthOk = Boolean(
+      youthRes &&
+        Number(youthRes.status ?? 1) !== 0 &&
+        Number(youthRes.error_code ?? youthRes.errcode ?? 0) === 0,
+    )
     return stdOk || youthOk
   }
 
-  /**
-   * Queries or increments KuGou official listening grade duration (`/v2/get_grade_info`, `userinfo.user.kugou.com`).
-   *
-   * Upstream field semantics:
-   * - `data.d_sec`: cumulative listening duration in **seconds** (e.g. `125755`) — MUST be sent back as `d_sec` baseline!
-   * - `data.duration`: cumulative listening duration in **minutes** (e.g. `2095 = floor(125755 / 60)`).
-   * - `data.p_grade`: official listening grade level (e.g. `3`), with `p_current_point`, `p_grade_point`, `p_next_grade_point`.
-   */
-  private async queryOrReportGradeInfo(
-    session: any,
-    credential: any,
-    operation: OperationContext,
-    reportDelta?: { d_sec: number; diff_sec: number },
-  ): Promise<GradeQueryResult | null> {
-    const device = this.client.getDevice()
-    const clienttime = Math.floor(Date.now() / 1000)
-    const userid = Number(session.userid)
-    const uuid32 = normalizeUuid32(device.guid)
-    const key = md5Hex(`3116${KG_CONCEPT_SALT}${KG_GRADE_CLIENTVER}${clienttime}`)
-    const dfid = device.dfid || '-'
-
-    const dataMap: Record<string, unknown> = {
-      mid: device.mid,
-      type: 1,
-      uuid: uuid32,
-      userid,
-      appid: '3116',
-      clientver: KG_GRADE_CLIENTVER,
-      clienttime,
-      key,
-    }
-
-    if (reportDelta) {
-      const d_sec = Math.max(0, Math.floor(reportDelta.d_sec))
-      const diff_sec = Math.max(1, Math.floor(reportDelta.diff_sec))
-      const checkMd5 = md5Hex(`${d_sec}${diff_sec}00`)
-      dataMap.p = rsaRawEncryptHex({ token: session.token, md5: checkMd5 }, true).toUpperCase()
-      dataMap.d_sec = d_sec
-      dataMap.diff_sec = diff_sec
-      dataMap.y_type = 0
-      dataMap.m_type = 0
-    } else {
-      dataMap.p = rsaRawEncryptHex(JSON.stringify({ clienttime, userid }), true).toUpperCase()
-    }
-
-    const makeHeaders = (withRouter: boolean): Record<string, string> => ({
-      'Content-Type': 'text/plain; charset=ISO-8859-1',
-      'User-Agent': `Android15-1070-${KG_GRADE_CLIENTVER}-201-0-get_user_grade_info-wifi`,
-      dfid,
-      clienttime: String(clienttime),
-      mid: device.mid,
-      'KG-THash': Math.floor(Math.random() * 0xfffffff)
-        .toString(16)
-        .padStart(7, '0'),
-      'KG-Rec': '1',
-      'KG-RC': '1',
-      ...(withRouter ? { 'x-router': 'userinfo.user.kugou.com' } : {}),
-    })
-
-    // Try HTTPS gateway router first; fall back to direct `http://userinfo.user.kugou.com`
-    let resp = await this.client
-      .request<any>({
-        path: '/v2/get_grade_info',
-        method: 'POST',
-        params: { dfid },
-        data: dataMap,
-        encryptType: 'none',
-        clearDefaultParams: true,
-        clearDefaultHeaders: true,
-        headers: makeHeaders(true),
-        session,
-        credential,
-        operation,
-        silentPermission: Boolean(reportDelta),
-        ignoreAuthExpiry: true,
-      })
-      .catch((err) => {
-        if (err instanceof KgApiError && err.code === 'PERMISSION_DENIED') {
-          throw err
-        }
-        return null
-      })
-
-    if (!resp?.data || typeof resp.data !== 'object') {
-      resp = await this.client
-        .request<any>({
-          baseURL: 'http://userinfo.user.kugou.com',
-          path: '/v2/get_grade_info',
-          method: 'POST',
-          params: { dfid },
-          data: dataMap,
-          encryptType: 'none',
-          clearDefaultParams: true,
-          clearDefaultHeaders: true,
-          headers: makeHeaders(false),
-          session,
-          credential: null,
-          operation,
-          silentPermission: Boolean(reportDelta),
-          ignoreAuthExpiry: true,
-        })
-        .catch((err) => {
-          if (err instanceof KgApiError && err.code === 'PERMISSION_DENIED') {
-            throw err
-          }
-          return null
-        })
-    }
-
-    const d = resp?.data
+  private parseGradePayloadData(d: any): GradeQueryResult | null {
     if (!d || typeof d !== 'object') return null
 
     const hasOfficialGradeSchema =
@@ -1255,6 +1300,209 @@ export class KugouListeningService {
     }
   }
 
+  private async sendSingleGradeRequest(
+    session: KgSessionRecord,
+    credential: any,
+    operation: OperationContext,
+    edition: KgGradeEdition,
+    reportDelta?: { d_sec: number; diff_sec: number },
+    suppressAuthMismatchWarn = false,
+  ): Promise<GradeRpcOutcome> {
+    const device = this.client.getDevice()
+    const clienttime = Math.floor(Date.now() / 1000)
+    const userid = Number(session.userid)
+    const uuid32 = normalizeUuid32(device.guid)
+    const isLite = edition === 'lite'
+    const appid = isLite ? '3116' : String(KG_APPID)
+    const clientver = isLite ? KG_GRADE_CLIENTVER : String(KG_CLIENTVER)
+    const salt = isLite ? KG_CONCEPT_SALT : KG_ANDROID_SALT
+    const key = md5Hex(`${appid}${salt}${clientver}${clienttime}`)
+    const dfid = device.dfid || '-'
+
+    const dataMap: Record<string, unknown> = {
+      mid: device.mid,
+      type: 1,
+      uuid: uuid32,
+      userid,
+      appid,
+      clientver,
+      clienttime,
+      key,
+    }
+
+    if (reportDelta) {
+      const d_sec = Math.max(0, Math.floor(reportDelta.d_sec))
+      const diff_sec = Math.max(1, Math.floor(reportDelta.diff_sec))
+      const checkMd5 = md5Hex(`${d_sec}${diff_sec}00`)
+      dataMap.p = rsaRawEncryptHex({ token: session.token, md5: checkMd5 }, isLite).toUpperCase()
+      dataMap.d_sec = d_sec
+      dataMap.diff_sec = diff_sec
+      dataMap.y_type = 0
+      dataMap.m_type = 0
+    } else {
+      dataMap.p = rsaRawEncryptHex(JSON.stringify({ clienttime, userid }), isLite).toUpperCase()
+    }
+
+    const makeHeaders = (withRouter: boolean): Record<string, string> => ({
+      'Content-Type': 'text/plain; charset=ISO-8859-1',
+      'User-Agent': `Android15-1070-${clientver}-201-0-get_user_grade_info-wifi`,
+      dfid,
+      clienttime: String(clienttime),
+      mid: device.mid,
+      'KG-THash': Math.floor(Math.random() * 0xfffffff)
+        .toString(16)
+        .padStart(7, '0'),
+      'KG-Rec': '1',
+      'KG-RC': '1',
+      ...(withRouter ? { 'x-router': 'userinfo.user.kugou.com' } : {}),
+    })
+
+    const allowErrorCodes = suppressAuthMismatchWarn ? [20017, 20018] : undefined
+
+    // Try HTTPS gateway router first; ONLY fall back to direct `http://userinfo.user.kugou.com`
+    // when gateway transport failed (`resp === null`), NEVER when upstream already returned JSON!
+    let resp = await this.client
+      .request<any>({
+        path: '/v2/get_grade_info',
+        method: 'POST',
+        params: { dfid },
+        data: dataMap,
+        encryptType: 'none',
+        clearDefaultParams: true,
+        clearDefaultHeaders: true,
+        headers: makeHeaders(true),
+        session,
+        credential,
+        operation,
+        silentPermission: Boolean(reportDelta),
+        ignoreAuthExpiry: true,
+        allowErrorCodes,
+      })
+      .catch((err) => {
+        if (err instanceof KgApiError && err.code === 'PERMISSION_DENIED') {
+          throw err
+        }
+        return null
+      })
+
+    if (resp === null) {
+      resp = await this.client
+        .request<any>({
+          baseURL: 'http://userinfo.user.kugou.com',
+          path: '/v2/get_grade_info',
+          method: 'POST',
+          params: { dfid },
+          data: dataMap,
+          encryptType: 'none',
+          clearDefaultParams: true,
+          clearDefaultHeaders: true,
+          headers: makeHeaders(false),
+          session,
+          credential: null,
+          operation,
+          silentPermission: Boolean(reportDelta),
+          ignoreAuthExpiry: true,
+          allowErrorCodes,
+        })
+        .catch((err) => {
+          if (err instanceof KgApiError && err.code === 'PERMISSION_DENIED') {
+            throw err
+          }
+          return null
+        })
+    }
+
+    const errCode = Number(resp?.error_code ?? resp?.errcode ?? resp?.err_code ?? 0)
+    const errMsg = String(resp?.error_msg || resp?.errmsg || resp?.error || resp?.msg || '')
+    const accepted = Boolean(resp && Number(resp.status) === 1 && errCode === 0)
+    const grade = this.parseGradePayloadData(resp?.data)
+
+    return {
+      accepted,
+      errCode,
+      errMsg,
+      edition,
+      grade,
+    }
+  }
+
+  /**
+   * Queries or increments KuGou official listening grade duration (`/v2/get_grade_info`, `userinfo.user.kugou.com`),
+   * matching the active token's edition (`1005` Standard vs `3116` Concept Lite) with automatic cross-edition fallback!
+   *
+   * Upstream field semantics:
+   * - `data.d_sec`: cumulative listening duration in **seconds** (e.g. `125755`) — MUST be sent back as `d_sec` baseline!
+   * - `data.duration`: cumulative listening duration in **minutes** (e.g. `2095 = floor(125755 / 60)`).
+   * - `data.p_grade`: official listening grade level (e.g. `3`), with `p_current_point`, `p_grade_point`, `p_next_grade_point`.
+   */
+  private async queryOrReportGradeInfo(
+    session: KgSessionRecord,
+    credential: any,
+    operation: OperationContext,
+    reportDelta?: { d_sec: number; diff_sec: number },
+  ): Promise<GradeRpcOutcome> {
+    const primaryEdition = this.resolveInitialGradeEdition(session)
+    const hasConfirmedEdition = Boolean(
+      session.token && this.gradeEditionByToken.has(session.token),
+    )
+
+    const first = await this.sendSingleGradeRequest(
+      session,
+      credential,
+      operation,
+      primaryEdition,
+      reportDelta,
+      Boolean(reportDelta && !hasConfirmedEdition),
+    )
+
+    if (first.accepted) {
+      if (reportDelta && session.token) {
+        this.gradeEditionByToken.set(session.token, primaryEdition)
+      }
+      return first
+    }
+
+    // If token-edition mismatch (`20017` / `20018`) occurred, probe the alternate edition once
+    // (e.g. Concept `3116` Cookie user whose initial `'standard'` probe returned `20018`),
+    // re-aligning `d_sec` to `altEdition`'s own server baseline first!
+    if (reportDelta && (first.errCode === 20017 || first.errCode === 20018)) {
+      const altEdition: KgGradeEdition = primaryEdition === 'standard' ? 'lite' : 'standard'
+      const altBaseline = await this.sendSingleGradeRequest(
+        session,
+        credential,
+        operation,
+        altEdition,
+        undefined,
+        true,
+      )
+      const alignedReportDelta =
+        altBaseline.grade && altBaseline.grade.durationSec >= 0
+          ? { d_sec: altBaseline.grade.durationSec, diff_sec: reportDelta.diff_sec }
+          : reportDelta
+      const second = await this.sendSingleGradeRequest(
+        session,
+        credential,
+        operation,
+        altEdition,
+        alignedReportDelta,
+        false,
+      )
+      if (second.accepted) {
+        this.gradeLedgerByUser.delete(session.userid)
+        if (session.token) {
+          this.gradeEditionByToken.set(session.token, altEdition)
+          if (altEdition === 'standard') {
+            this.unsupportedConceptTokens.add(session.token)
+          }
+        }
+        return second
+      }
+      return second
+    }
+
+    return first
+  }
+
   /**
    * Builds the full Listening Report for `MusicHubDrawer.vue` & `kg_listening_report` AI tool.
    */
@@ -1271,6 +1519,7 @@ export class KugouListeningService {
         const clienttime = Math.floor(Date.now() / 1000)
         const device = this.client.getDevice()
         const listenRsaP = rsaRawEncryptHex({ clienttime, token: session.token }).toUpperCase()
+        const useConcept = this.canUseConceptYouthEndpoints(session)
 
         const youthQuery: Record<string, unknown> = {
           dfid: device.dfid || '-',
@@ -1285,7 +1534,7 @@ export class KugouListeningService {
         }
         youthQuery.signature = signatureAndroidParams(youthQuery, '', true)
 
-        const [gradeInfo, rankRes, youthHistRes, appHistRes] = await Promise.all([
+        const [gradeOutcome, rankRes, youthHistRes, appHistRes] = await Promise.all([
           this.queryOrReportGradeInfo(session, credential, operation),
           this.client
             .request<any>({
@@ -1314,21 +1563,24 @@ export class KugouListeningService {
               }
               return null
             }),
-          this.client
-            .request<any>({
-              path: '/playhistory/youth/v1/get_songs',
-              method: 'GET',
-              params: youthQuery,
-              encryptType: 'none',
-              clearDefaultParams: true,
-              headers: {
-                'User-Agent': `Android16-1070-${KG_CONCEPT_CLIENTVER}-130-0-HistoryFetchProtocol`,
-              },
-              session,
-              credential,
-              operation,
-            })
-            .catch(() => null),
+          useConcept
+            ? this.client
+                .request<any>({
+                  path: '/playhistory/youth/v1/get_songs',
+                  method: 'GET',
+                  params: youthQuery,
+                  encryptType: 'none',
+                  clearDefaultParams: true,
+                  headers: {
+                    'User-Agent': `Android16-1070-${KG_CONCEPT_CLIENTVER}-130-0-HistoryFetchProtocol`,
+                  },
+                  session,
+                  credential,
+                  operation,
+                  allowErrorCodes: [20017, 20018, 51002],
+                })
+                .catch(() => null)
+            : Promise.resolve(null),
           this.client
             .request<any>({
               path: '/playhistory/v1/get_songs',
@@ -1346,11 +1598,16 @@ export class KugouListeningService {
             .catch(() => null),
         ])
 
+        this.noteConceptYouthResponse(session, youthHistRes)
+        const gradeInfo = gradeOutcome.grade
+
         if (gradeInfo) {
-          this.scrobbleStatus.serverBaseDurationSec = Math.max(
-            this.scrobbleStatus.serverBaseDurationSec ?? 0,
-            gradeInfo.durationSec,
-          )
+          const ledger = this.gradeLedgerByUser.get(session.userid)
+          const authoritativeSec =
+            ledger && ledger.unconfirmedCount < 2 && ledger.ledgerSec > gradeInfo.durationSec
+              ? ledger.ledgerSec
+              : gradeInfo.durationSec
+          this.scrobbleStatus.serverBaseDurationSec = authoritativeSec
           if (gradeInfo.level > 0) {
             this.scrobbleStatus.serverGradeLevel = gradeInfo.level
           }

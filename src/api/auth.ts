@@ -438,6 +438,7 @@ export class KgAuthManager {
       path: '/v6/login_by_openplat',
       method: 'POST',
       router: 'login.user.kugou.com',
+      params: { clienttime: Math.floor(dateNow / 1000) },
       data: {
         dev,
         force_login: 1,
@@ -566,7 +567,7 @@ export class KgAuthManager {
           path: '/v3/get_my_info',
           method: 'POST',
           router: 'usercenter.kugou.com',
-          params: { plat: 1 },
+          params: { plat: 1, clienttime },
           data: {
             visit_time: clienttime,
             usertype: 1,
@@ -792,7 +793,7 @@ export class KgAuthManager {
         path: '/v3/get_my_info',
         method: 'POST',
         router: 'usercenter.kugou.com',
-        params: { plat: 1 },
+        params: { plat: 1, clienttime },
         data: {
           visit_time: clienttime,
           usertype: 1,
@@ -850,6 +851,7 @@ export class KgAuthManager {
     const task = (async () => {
       const startedAt = Date.now()
       const dateNow = Date.now()
+      const refreshClienttime = Math.floor(dateNow / 1000)
       const dfid = await this.client.ensureDfid(operation)
       const device = this.client.getDevice()
 
@@ -865,7 +867,7 @@ export class KgAuthManager {
         liteMode: boolean,
       ): Promise<{ ok: true; merged: any } | { ok: false; status: number; errCode: number; networkErr?: unknown }> => {
         const p3 = kgAesEncrypt(
-          { clienttime: Math.floor(dateNow / 1000), token: session.token },
+          { clienttime: refreshClienttime, token: session.token },
           liteMode
             ? { key: KG_LITE_TOKEN_REFRESH_KEY, iv: KG_LITE_TOKEN_REFRESH_IV }
             : { key: KG_TOKEN_REFRESH_KEY, iv: KG_TOKEN_REFRESH_IV },
@@ -894,6 +896,7 @@ export class KgAuthManager {
             path: '/v5/login_by_token',
             method: 'POST',
             router: 'login.user.kugou.com',
+            params: { clienttime: refreshClienttime },
             data: {
               dfid,
               p3,
@@ -1203,7 +1206,7 @@ export class KgAuthManager {
       path: '/v3/get_my_info',
       method: 'POST',
       router: 'usercenter.kugou.com',
-      params: { plat: 1 },
+      params: { plat: 1, clienttime },
       data: {
         visit_time: clienttime,
         usertype: 1,
