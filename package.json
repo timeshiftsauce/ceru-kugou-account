@@ -1,6 +1,6 @@
 {
   "name": "ceru-kugou-account",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "澜音 (CeruMusic) v3 酷狗音乐全功能插件（音源 ID: kg）：支持酷狗/微信扫码与 Cookie 登录及自动续期、概念版每日 VIP 领取、Apple Music 风格「现在就听」与私人 FM/相似漫游电台、多维度歌单分类广场、排行榜、搜索与四分类联想、8 档音质（含蝰蛇母带/全景声/超清）与个人音乐云盘播放、KRC 逐字歌词/译文/罗马音、超清封面、热门/最新评论、红心/歌单双向同步、听歌等级与时长回传报告、歌手/专辑中心及小酱 AI 工具。",
   "private": true,
   "type": "module",

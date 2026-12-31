@@ -12,10 +12,27 @@ import type {
 const MAX_CACHE_ENTRIES = 3000
 const trackMetaCache = new Map<string, NormalizedTrackInfo>()
 
+const AUDIO_FILE_EXT_RE =
+  /\.(?:mp3|flac|m4a|aac|ogg|opus|wav|ape|wma|alac|dsf|dff|kgm|kgma|vpr)\s*$/i
+const PURE_AUDIO_EXT_RE =
+  /^\.?(?:mp3|flac|m4a|aac|ogg|opus|wav|ape|wma|alac|dsf|dff|kgm|kgma|vpr)$/i
+
+export function stripAudioFileExtension(raw: unknown): string {
+  let cur = typeof raw === 'string' ? raw.trim() : String(raw ?? '').trim()
+  while (AUDIO_FILE_EXT_RE.test(cur)) {
+    const next = cur.replace(AUDIO_FILE_EXT_RE, '').trim()
+    if (!next) break
+    cur = next
+  }
+  return cur
+}
+
 export function rememberNormalizedTrack(track: NormalizedTrackInfo): NormalizedTrackInfo {
   if (!track.hash) return track
   const key = track.hash.toUpperCase()
   const prev = trackMetaCache.get(key)
+  const cleanIncomingTitle = stripAudioFileExtension(track.title)
+  const cleanPrevTitle = prev ? stripAudioFileExtension(prev.title) : ''
   const mergedHashes: Partial<Record<KgQuality, string>> = {
     ...(prev?.qualityHashes || {}),
     ...(track.qualityHashes || {}),
@@ -32,11 +49,11 @@ export function rememberNormalizedTrack(track: NormalizedTrackInfo): NormalizedT
         ...prev,
         ...track,
         title:
-          track.title && track.title !== '未知歌曲'
-            ? track.title
-            : prev.title && prev.title !== '未知歌曲'
-              ? prev.title
-              : track.title,
+          cleanIncomingTitle && cleanIncomingTitle !== '未知歌曲'
+            ? cleanIncomingTitle
+            : cleanPrevTitle && cleanPrevTitle !== '未知歌曲'
+              ? cleanPrevTitle
+              : cleanIncomingTitle || track.title,
         mixsongid: track.mixsongid || prev.mixsongid,
         audioId: track.audioId || prev.audioId,
         fileId: track.fileId ?? prev.fileId,
@@ -55,6 +72,7 @@ export function rememberNormalizedTrack(track: NormalizedTrackInfo): NormalizedT
       }
     : {
         ...track,
+        title: cleanIncomingTitle || track.title,
         hash: key,
         qualities: unionQualities.length > 0 ? unionQualities : ['128k'],
       }
@@ -88,13 +106,16 @@ function cleanHash(raw: unknown): string {
   return /^[0-9A-F]{32}$/.test(trimmed) ? trimmed : ''
 }
 
-function splitFileNameTitle(rawName: string, fallbackArtist = ''): { title: string; artist: string } {
-  const clean = decodeHtmlEntities(rawName).trim()
+export function splitFileNameTitle(
+  rawName: string,
+  fallbackArtist = '',
+): { title: string; artist: string } {
+  const clean = stripAudioFileExtension(decodeHtmlEntities(rawName))
   if (!clean) return { title: '未知歌曲', artist: fallbackArtist || '未知歌手' }
   const idx = clean.indexOf(' - ')
   if (idx > 0) {
     const left = clean.slice(0, idx).trim()
-    const right = clean.slice(idx + 3).trim()
+    const right = stripAudioFileExtension(clean.slice(idx + 3))
     if (right) {
       return { title: right, artist: fallbackArtist || left }
     }
@@ -147,7 +168,12 @@ export function normalizeKgSong(raw: any, opts?: { cloud?: boolean }): Normalize
 
   const base = raw.base && typeof raw.base === 'object' ? raw.base : raw
   const audioInfo = raw.audio_info && typeof raw.audio_info === 'object' ? raw.audio_info : raw
-  const albumInfo = raw.album_info && typeof raw.album_info === 'object' ? raw.album_info : raw
+  const albumInfo =
+    raw.album_info && typeof raw.album_info === 'object'
+      ? raw.album_info
+      : raw.albuminfo && typeof raw.albuminfo === 'object'
+        ? raw.albuminfo
+        : raw
   const deprecated = raw.deprecated && typeof raw.deprecated === 'object' ? raw.deprecated : {}
   const trans =
     raw.trans_param ||
@@ -256,7 +282,9 @@ export function normalizeKgSong(raw: any, opts?: { cloud?: boolean }): Normalize
       ? raw.authors
       : Array.isArray(base.authors)
         ? base.authors
-        : []
+        : Array.isArray(raw.singerinfo)
+          ? raw.singerinfo
+          : []
   for (const s of singerArr) {
     const name = decodeHtmlEntities(s?.name ?? s?.author_name ?? '').trim()
     const id = String(s?.id ?? s?.author_id ?? '').trim()
@@ -273,19 +301,21 @@ export function normalizeKgSong(raw: any, opts?: { cloud?: boolean }): Normalize
   ).trim()
 
   // KuGou KMR v1/v2 (`/kmr/v1/audio_group/author` & `/v1/album_audio/lite`) use `audio_name`!
-  const explicitSongName = decodeHtmlEntities(
-    raw.SongName ||
-      base.audio_name ||
-      raw.audio_name ||
-      audioInfo.audio_name ||
-      base.songname ||
-      raw.songname ||
-      base.song_name ||
-      raw.song_name ||
-      deprecated.audio_name ||
-      raw.ori_audio_name ||
-      '',
-  ).trim()
+  const explicitSongName = stripAudioFileExtension(
+    decodeHtmlEntities(
+      raw.SongName ||
+        base.audio_name ||
+        raw.audio_name ||
+        audioInfo.audio_name ||
+        base.songname ||
+        raw.songname ||
+        base.song_name ||
+        raw.song_name ||
+        deprecated.audio_name ||
+        raw.ori_audio_name ||
+        '',
+    ),
+  )
   const rawCombinedName = decodeHtmlEntities(
     raw.FileName || raw.filename || base.filename || raw.name || '',
   ).trim()
@@ -298,7 +328,7 @@ export function normalizeKgSong(raw: any, opts?: { cloud?: boolean }): Normalize
     parsedArtist = parsedArtist || split.artist
   }
   const suffix = decodeHtmlEntities(trans.songname_suffix || raw.Suffix || '').trim()
-  if (title && suffix && !title.includes(suffix)) {
+  if (title && suffix && !PURE_AUDIO_EXT_RE.test(suffix) && !title.includes(suffix)) {
     title = `${title} ${suffix}`.trim()
   }
   if (!title) title = '未知歌曲'
@@ -343,12 +373,14 @@ export function normalizeKgSong(raw: any, opts?: { cloud?: boolean }): Normalize
       trans.union_cover ||
         raw.sizable_cover ||
         albumInfo.sizable_cover ||
+        albumInfo.imgurl ||
         raw.Image ||
         raw.AlbumImage ||
         raw.img ||
         raw.cover ||
         raw.album_img ||
-        singerArr[0]?.sizable_avatar,
+        singerArr[0]?.sizable_avatar ||
+        singerArr[0]?.avatar,
       480,
     ) || ''
 
@@ -365,13 +397,22 @@ export function normalizeKgSong(raw: any, opts?: { cloud?: boolean }): Normalize
 
   const audioId = Number(raw.Audioid || raw.audio_id || base.audio_id || 0) || 0
   const fileId = Number(raw.fileid || 0) || undefined
+  const explicitAlbumObj =
+    (raw.album_info && typeof raw.album_info === 'object' ? raw.album_info : null) ||
+    (raw.albuminfo && typeof raw.albuminfo === 'object' ? raw.albuminfo : null)
   const albumIdRaw = String(
-    raw.AlbumID || albumInfo.album_id || base.album_id || raw.album_id || '',
+    raw.AlbumID ||
+      explicitAlbumObj?.album_id ||
+      explicitAlbumObj?.id ||
+      base.album_id ||
+      raw.album_id ||
+      '',
   ).trim()
   const albumId = albumIdRaw && albumIdRaw !== '0' ? albumIdRaw : ''
   const albumTitle = decodeHtmlEntities(
     raw.AlbumName ||
-      albumInfo.album_name ||
+      explicitAlbumObj?.album_name ||
+      explicitAlbumObj?.name ||
       base.album_name ||
       raw.album_name ||
       raw.remark ||

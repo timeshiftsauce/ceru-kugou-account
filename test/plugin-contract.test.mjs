@@ -423,7 +423,7 @@ test('1. Artifact & Manifest: strict kg provider/account IDs, 8 qualities, Vue v
   try {
     const snap = harness.core.snapshot()
     assert.equal(snap.manifest.id, 'ceru.kugou-account')
-    assert.equal(snap.manifest.version, '1.0.3')
+    assert.equal(snap.manifest.version, '1.0.4')
     assert.equal(snap.manifest.manifestVersion, 3)
 
     // Strict platform ID requirement: must be `kg`
@@ -1861,7 +1861,7 @@ test('11. v1.0.1 Desktop Bugfix Regression: Master/Atmos Enrichment, Pure-JS RSA
     )
 
     const allLogsText = JSON.stringify(sandboxHarness.logs)
-    assert.match(allLogsText, /\[boot\] 酷狗音乐插件 v1\.0\.3 已激活就绪/)
+    assert.match(allLogsText, /\[boot\] 酷狗音乐插件 v1\.0\.4 已激活就绪/)
     assert.match(allLogsText, /\[action:hub\.deleteKgPlaylist\] 完成/)
     assert.match(allLogsText, /\[action:hub\.fetchCloudTracks\] 完成/)
     assert.match(allLogsText, /\[action:hub\.deleteKgPlaylist\] 失败/)
@@ -2429,6 +2429,171 @@ test('13. v1.0.3 Mobile & Real-Host Scrobble Contract: Auto player.read Prompt, 
   }
 })
 
+test('14. v1.0.4 Playlist & Cloud Track Title Audio Extension Stripping (.mp3/.flac/.kgm), singerinfo/albuminfo Metadata & Legacy Cache Sanitization', async () => {
+  const code = await readFile(ARTIFACT_PATH, 'utf8')
+  const H1 = '11111111111111111111111111111111'
+  const H2 = '22222222222222222222222222222222'
+  const H3 = '33333333333333333333333333333333'
+  const H4 = '44444444444444444444444444444444'
+  const H_LEGACY = '55555555555555555555555555555555'
 
+  const session = {
+    connectionId: 'conn-ext-14',
+    boundPlatformId: '140014#conn-ext',
+    userid: '140014',
+    token: 'TOKEN_EXT_140014',
+    vipType: 1,
+    nickname: '歌单后缀测试用户',
+    vipLevel: 'VIP',
+    loginType: 'qr',
+    tokenCreatedAt: Math.floor(Date.now() / 1000) - 60,
+    updatedAt: Date.now(),
+  }
 
+  const harness = await createPluginHarness(
+    code,
+    {},
+    {
+      initialAccountConnection: { connectionId: 'conn-ext-14', expired: false },
+      initialVault: [['conn-ext-14', { kind: 'credential', id: 'cred-ext-14' }]],
+      initialStorage: [
+        ['kg.sessions.v1', { list: [session] }],
+        [
+          'kg.recentTracks.v1',
+          {
+            tracks: [
+              {
+                hash: H_LEGACY,
+                mixsongid: 880055,
+                audioId: 880055,
+                title: '旧版缓存歌曲 (Live).mp3',
+                artists: [{ id: '101', name: '张碧晨' }],
+                albumId: '9001',
+                albumTitle: '旧专辑',
+                durationMs: 215000,
+                artworkUrl: '',
+                payType: 0,
+                vip: false,
+                qualities: ['128k'],
+                qualitySizes: {},
+                qualityHashes: { '128k': H_LEGACY },
+              },
+            ],
+          },
+        ],
+      ],
+      httpHandler: async (req) => {
+        if (req.url.includes('/v4/get_list_all_file_v3')) {
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              status: 1,
+              error_code: 0,
+              data: {
+                count: 4,
+                info: [
+                  {
+                    hash: H1,
+                    mixsongid: 990001,
+                    name: '张碧晨、海来阿木 - 梦底 (Live|典藏).mp3',
+                    timelen: 252000,
+                    Suffix: '.mp3',
+                    singerinfo: [
+                      { id: 90337, name: '张碧晨', avatar: 'http://imge.kugou.com/singer/{size}/zbc.jpg' },
+                      { id: 830343, name: '海来阿木' },
+                    ],
+                    albuminfo: { id: 556677, name: '歌手2026' },
+                    relate_goods: [
+                      { hash: H1, quality: '128', info: { filesize: 4032000 } },
+                      { hash: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', quality: 'viper_clear', info: { filesize: 98000000 } },
+                    ],
+                  },
+                  {
+                    hash: H2,
+                    mixsongid: 990002,
+                    filename: '杨小壮 - 思念成灾 (DJ阿诺版).mp3',
+                    timelen: 198000,
+                  },
+                  {
+                    hash: H3,
+                    mixsongid: 990003,
+                    name: 'Free Style、정희경 - Y.flac',
+                    timelen: 241000,
+                  },
+                  {
+                    hash: H4,
+                    mixsongid: 990004,
+                    SongName: 'Faded.kgm',
+                    SingerName: 'Alan Walker',
+                    Suffix: 'mp3',
+                    timelen: 212000,
+                  },
+                ],
+              },
+            },
+          }
+        }
+        if (req.url.includes('/v2/get_res_privilege/lite')) {
+          return { status: 200, headers: {}, body: { status: 1, error_code: 0, data: [] } }
+        }
+        if (req.url.includes('/v2/get_all_list')) {
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              status: 1,
+              error_code: 0,
+              data: { info: [{ listid: 2, name: '我喜欢', count: 4, m_type: 0 }] },
+            },
+          }
+        }
+        if (req.url.includes('/v2/get_grade_info')) {
+          return {
+            status: 200,
+            headers: {},
+            body: { status: 1, error_code: 0, data: { p_grade: 5, d_sec: 36000 } },
+          }
+        }
+        return { status: 200, headers: {}, body: { status: 1, error_code: 0, data: {} } }
+      },
+    },
+  )
 
+  try {
+    // 1. Native provider `playlists.get` on personal KuGou cloud playlist `list_2`
+    const page = await harness.core.invokeProvider('kg', 'playlists.get', [
+      { pluginId: 'ceru.kugou-account', providerId: 'kg', kind: 'playlist', id: 'list_2' },
+      '1',
+    ])
+    assert.equal(page.items.length, 4)
+    assert.deepEqual(
+      page.items.map((it) => it.title),
+      ['梦底 (Live|典藏)', '思念成灾 (DJ阿诺版)', 'Y', 'Faded'],
+      'All .mp3/.flac/.kgm file extensions and raw.Suffix audio extensions must be stripped cleanly',
+    )
+    assert.equal(page.items[0].subtitle, '张碧晨、海来阿木')
+    assert.deepEqual(page.items[0].metadata.album, { id: '556677', title: '歌手2026' })
+    assert.ok(page.items[0].metadata.qualities.includes('master'))
+
+    // 2. Hub drawer `hub.fetchPlaylistTracks` also returns clean titles & enriched singerinfo/albuminfo IDs
+    const hubPl = await harness.core.invokeAction('hub.fetchPlaylistTracks', {
+      id: 'list_2',
+      page: 1,
+      pagesize: 20,
+    })
+    assert.equal(hubPl.tracks.length, 4)
+    assert.equal(hubPl.tracks[0].title, '梦底 (Live|典藏)')
+    assert.equal(hubPl.tracks[0].artists[0].mid, '90337')
+    assert.equal(hubPl.tracks[0].albumMid, '556677')
+    assert.equal(hubPl.tracks[0].albumTitle, '歌手2026')
+
+    // 3. Legacy persisted `kg.recentTracks.v1` entries with `.mp3` suffixes are sanitized on load
+    const repHub = await harness.core.invokeAction('hub.refreshReport', {})
+    const legacyTrack = repHub.listeningReport.recentTracks.find((t) => t.hash === H_LEGACY)
+    assert.ok(legacyTrack, 'Legacy recent track should be loaded')
+    assert.equal(legacyTrack.title, '旧版缓存歌曲 (Live)', 'Legacy cached .mp3 title must be sanitized on load')
+  } finally {
+    await harness.dispose()
+  }
+})

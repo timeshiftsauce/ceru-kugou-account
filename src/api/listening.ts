@@ -32,6 +32,7 @@ import { KgApiError, type KugouClient } from './client.js'
 import {
   getCachedTrackByHash,
   normalizeKgSong,
+  stripAudioFileExtension,
   toHubTrack,
   toSdkTrackItem,
 } from './normalizer.js'
@@ -80,9 +81,7 @@ interface GradeQueryResult {
 }
 
 function makeLabelKey(title: unknown, artist: unknown): string {
-  const t = String(title || '')
-    .trim()
-    .toLowerCase()
+  const t = stripAudioFileExtension(title).toLowerCase()
   const a = String(artist || '')
     .trim()
     .toLowerCase()
@@ -214,7 +213,10 @@ export class KugouListeningService {
         tracks?: NormalizedTrackInfo[]
       } | null
       if (Array.isArray(savedRecent?.tracks)) {
-        this.localRecent = savedRecent.tracks.slice(0, MAX_LOCAL_RECENT)
+        this.localRecent = savedRecent.tracks.slice(0, MAX_LOCAL_RECENT).map((t) => ({
+          ...t,
+          title: stripAudioFileExtension(t.title) || t.title,
+        }))
       }
       const savedDaily = (await this.ctx.storage.get(STORAGE_DAILY_SEC_KEY)) as {
         date?: string
@@ -277,13 +279,13 @@ export class KugouListeningService {
           (/^\d+$/.test(rawId) ? rawId : 0),
       ) || 0
 
-    const title = String(
+    const title = stripAudioFileExtension(
       trackInput.title ||
         trackInput.name ||
         rawData.song?.name ||
         cached?.title ||
         '',
-    ).trim()
+    )
 
     const artistList: string[] = Array.isArray(trackInput.metadata?.artists)
       ? trackInput.metadata.artists.filter(Boolean).map(String)
