@@ -162,6 +162,15 @@ export default definePlugin(async (ctx) => {
     let lastBackgroundMaintenanceAt = 0
     let silentPlaylistRefreshTimer: ReturnType<typeof setTimeout> | null = null
 
+    let silentReportRefreshTimer: ReturnType<typeof setTimeout> | null = null
+    ctx.effects.add(() => {
+      if (silentReportRefreshTimer) {
+        clearTimeout(silentReportRefreshTimer)
+        silentReportRefreshTimer = null
+      }
+      listeningService.dispose()
+    })
+
     function stopStandaloneReloginPolling() {
       if (standalonePollTimer) {
         clearInterval(standalonePollTimer)
@@ -194,6 +203,23 @@ export default definePlugin(async (ctx) => {
       await ctx.ui.views.setState('settings', st as unknown as JsonObject).catch(() => {})
       return st
     }
+
+    listeningService.setOnStatusChange((scrobbleStatus) => {
+      hubState = { ...hubState, scrobbleStatus }
+      void ctx.ui.views.setState('hub', hubState as unknown as JsonObject).catch(() => {})
+      void publishSettingsViewState().catch(() => {})
+      if (hubState.activeTab === 'report') {
+        lastReportSyncAt = 0
+        if (silentReportRefreshTimer) clearTimeout(silentReportRefreshTimer)
+        silentReportRefreshTimer = setTimeout(() => {
+          silentReportRefreshTimer = null
+          void refreshHubState(systemOperation(), {}, { forceReport: true, silent: true }).catch(
+            () => {},
+          )
+        }, 1200)
+        ;(silentReportRefreshTimer as any).unref?.()
+      }
+    })
 
     async function initChallengeForChannel(
       channel: 'kg' | 'wx' | 'cookie',
@@ -895,14 +921,26 @@ export default definePlugin(async (ctx) => {
           resolve: (resource, quality, op) => {
             const desiredQuality =
               typeof quality === 'string' ? quality : (quality as any)?.quality
+            if (runtimeSettings.syncListeningHistory) {
+              void client
+                .ensurePermission(PERMISSION_KEYS.PLAYER_READ, op, {
+                  required: false,
+                  notifyOnDenied: false,
+                  silentToast: true,
+                })
+                .catch(() => false)
+            }
             return runWithPluginLog(
               '[provider:tracks.resolve]',
               { id: resource.id, desiredQuality: desiredQuality || 'auto' },
               op,
-              () =>
-                playbackApi.resolveTrack(resource, desiredQuality, op, (fault) =>
+              async () => {
+                const res = await playbackApi.resolveTrack(resource, desiredQuality, op, (fault) =>
                   ctx.playback.failure(fault),
-                ),
+                )
+                listeningService.rememberTrackSnapshot(resource)
+                return res
+              },
             )
           },
           lyrics: (resource, op) =>
@@ -1319,6 +1357,7 @@ export default definePlugin(async (ctx) => {
       ctx.effects.add(
         ctx.events.on('account.changed', (event: any) => {
           if (event?.accountId && event.accountId !== ACCOUNT_ID) return
+          listeningService.resetAccountState()
           recommendService.invalidate()
           playlistApi.invalidatePlaylistCache()
           cachedUserPlaylists = []
@@ -1337,6 +1376,7 @@ export default definePlugin(async (ctx) => {
       ctx.effects.add(
         ctx.events.on('account.expired', (event: any) => {
           if (event?.accountId && event.accountId !== ACCOUNT_ID) return
+          listeningService.resetAccountState()
           recommendService.invalidate()
           playlistApi.invalidatePlaylistCache()
           cachedUserPlaylists = []
@@ -1354,6 +1394,40 @@ export default definePlugin(async (ctx) => {
             const op = systemOperation()
             void listeningService.onPlayerStateChanged(playerState || {}, op)
             void radioController.checkAutoAppend(op, playerState)
+
+            const tr: any = playerState?.track
+            let nextPlaying: HubViewState['currentPlaying']
+            if (tr && (tr.ref?.providerId === PROVIDER_ID || tr.source === PROVIDER_ID)) {
+              const id = String(tr.ref?.id || tr.hash || tr.songmid || '').toUpperCase()
+              const cached = id ? getCachedTrackByHash(id) : undefined
+              if (id) {
+                nextPlaying = {
+                  trackId: id,
+                  title: String(tr.title || tr.name || cached?.title || ''),
+                  artistName: String(
+                    tr.subtitle || tr.singer || cached?.artists?.[0]?.name || '未知歌手',
+                  ),
+                  artistId: cached?.artists?.[0]?.id || undefined,
+                  albumTitle: cached?.albumTitle || tr.metadata?.album?.title || undefined,
+                  albumId: cached?.albumId || tr.metadata?.album?.id || undefined,
+                  artworkUrl: tr.metadata?.artworkUrl || tr.img || cached?.artworkUrl || undefined,
+                }
+              }
+            }
+            if (nextPlaying?.trackId !== hubState.currentPlaying?.trackId) {
+              hubState = { ...hubState, currentPlaying: nextPlaying }
+              void ctx.ui.views.setState('hub', hubState as unknown as JsonObject).catch(() => {})
+            }
+          }),
+        )
+        ctx.effects.add(
+          ctx.events.on('player.progress', (progress: any) => {
+            void listeningService.onPlayerProgress(progress || {}, systemOperation())
+          }),
+        )
+        ctx.effects.add(
+          ctx.events.on('track.started', (event: any) => {
+            void listeningService.onTrackStarted(event || {}, systemOperation())
           }),
         )
         ctx.effects.add(
@@ -1407,13 +1481,25 @@ export default definePlugin(async (ctx) => {
         forceToast: true,
       })
 
+      if (runtimeSettings.syncListeningHistory) {
+        void client
+          .ensurePermission(PERMISSION_KEYS.PLAYER_READ, op, {
+            required: false,
+            notifyOnDenied: false,
+            silentToast: true,
+          })
+          .catch(() => false)
+      }
+
       const entities: MusicTrack[] = []
       for (const r of validRefs) {
         const cached = getCachedTrackByHash(r.id)
         if (cached) {
-          entities.push(toSdkTrackItem(cached))
+          const entity = toSdkTrackItem(cached)
+          listeningService.rememberTrackSnapshot(entity)
+          entities.push(entity)
         } else {
-          entities.push({
+          const entity: MusicTrack = {
             ref: {
               scope: 'provider',
               providerId: PROVIDER_ID,
@@ -1429,7 +1515,9 @@ export default definePlugin(async (ctx) => {
               artists: [(r.data as any)?.artistName ? String((r.data as any).artistName) : '酷狗音乐'],
               qualities: ['128k', '320k', 'flac'],
             },
-          })
+          }
+          listeningService.rememberTrackSnapshot(entity)
+          entities.push(entity)
         }
       }
 

@@ -423,7 +423,7 @@ test('1. Artifact & Manifest: strict kg provider/account IDs, 8 qualities, Vue v
   try {
     const snap = harness.core.snapshot()
     assert.equal(snap.manifest.id, 'ceru.kugou-account')
-    assert.equal(snap.manifest.version, '1.0.2')
+    assert.equal(snap.manifest.version, '1.0.3')
     assert.equal(snap.manifest.manifestVersion, 3)
 
     // Strict platform ID requirement: must be `kg`
@@ -1861,7 +1861,7 @@ test('11. v1.0.1 Desktop Bugfix Regression: Master/Atmos Enrichment, Pure-JS RSA
     )
 
     const allLogsText = JSON.stringify(sandboxHarness.logs)
-    assert.match(allLogsText, /\[boot\] 酷狗音乐插件 v1\.0\.2 已激活就绪/)
+    assert.match(allLogsText, /\[boot\] 酷狗音乐插件 v1\.0\.3 已激活就绪/)
     assert.match(allLogsText, /\[action:hub\.deleteKgPlaylist\] 完成/)
     assert.match(allLogsText, /\[action:hub\.fetchCloudTracks\] 完成/)
     assert.match(allLogsText, /\[action:hub\.deleteKgPlaylist\] 失败/)
@@ -2132,5 +2132,303 @@ test('12. v1.0.2 Auth Survival Regression: Web QR Liveness Fallback, Lite t1/t2 
     await harness.dispose()
   }
 })
+
+test('13. v1.0.3 Mobile & Real-Host Scrobble Contract: Auto player.read Prompt, PlayerState.status="playing", ListeningTrack Without Hash, Mobile Lock-Screen Catch-Up & Real d_sec/p_grade Schema', async () => {
+  const code = await readFile(ARTIFACT_PATH, 'utf8')
+  const TRACK1_HASH = 'A1B2C3D4E5F60718293A4B5C6D7E8F90'
+  const TRACK2_HASH = 'F0E1D2C3B4A5968778695A4B3C2D1E0F'
+
+  const session = {
+    connectionId: 'conn-mobile-13',
+    boundPlatformId: '130013#conn-mob',
+    userid: '130013',
+    token: 'TOKEN_MOBILE_130013',
+    vipType: 1,
+    nickname: '手机端听众',
+    vipLevel: 'VIP',
+    loginType: 'qr',
+    tokenCreatedAt: Math.floor(Date.now() / 1000) - 120,
+    updatedAt: Date.now(),
+  }
+
+  let playerReadPrompted = false
+  let playerReadStatus = 'prompt'
+  const stdHistoryUploads = []
+  const youthHistoryUploads = []
+  const youthListenSongReports = []
+  const gradeReports = []
+  let gradeHeaderChecks = 0
+  let serverDSec = 125755 // Real KuGou seconds (~2095.9 min), while `duration` is 2095 minutes!
+
+  const harness = await createPluginHarness(
+    code,
+    {},
+    {
+      initialAccountConnection: { connectionId: 'conn-mobile-13', expired: false },
+      initialVault: [['conn-mobile-13', { kind: 'credential', id: 'cred-mobile-13' }]],
+      initialStorage: [['kg.sessions.v1', { list: [session] }]],
+      permissionHandler: async (action, req) => {
+        if (req?.key === 'kg.player.read') {
+          if (action === 'query') return { status: playerReadStatus }
+          if (action === 'request') {
+            playerReadPrompted = true
+            playerReadStatus = 'granted'
+            return { status: 'granted' }
+          }
+        }
+        return { status: 'granted' }
+      },
+      httpHandler: async (req) => {
+        if (req.url.includes('/v2/get_res_privilege/lite')) {
+          const bodyObj = typeof req.body === 'string' ? JSON.parse(req.body) : req.body
+          const reqHash = String(bodyObj?.resource?.[0]?.hash || '').toUpperCase()
+          const isT2 = reqHash === TRACK2_HASH
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              status: 1,
+              error_code: 0,
+              data: [
+                {
+                  hash: reqHash,
+                  album_audio_id: isT2 ? 770022 : 770011,
+                  album_id: isT2 ? 902 : 901,
+                  name: isT2 ? '林俊杰 - 江南' : '周杰伦 - 晴天',
+                  singername: isT2 ? '林俊杰' : '周杰伦',
+                  info: { duration: isT2 ? 268000 : 269000 },
+                  relate_goods: [{ hash: reqHash, level: 2, quality: '128', size: 4200000 }],
+                },
+              ],
+            },
+          }
+        }
+
+        if (req.url.includes('/v5/url')) {
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              status: 1,
+              url: ['https://trackercdn.kugou.com/mobile_stream_128.mp3'],
+              extName: 'mp3',
+              timeLength: 269,
+              bitRate: 128000,
+            },
+          }
+        }
+
+        if (req.url.includes('/playhistory/v1/upload_songs')) {
+          const b = typeof req.body === 'string' ? JSON.parse(req.body) : req.body
+          stdHistoryUploads.push(b)
+          return { status: 200, headers: {}, body: { status: 1, error_code: 0, data: {} } }
+        }
+
+        if (req.url.includes('/playhistory/youth/v1/upload_songs')) {
+          const b = typeof req.body === 'string' ? JSON.parse(req.body) : req.body
+          youthHistoryUploads.push(b)
+          return {
+            status: 200,
+            headers: {},
+            body: { status: 1, error_code: 0, data: { uploaded_mix_ids: [b?.songs?.[0]?.mxid] } },
+          }
+        }
+
+        if (req.url.includes('/youth/v2/report/listen_song')) {
+          const b = typeof req.body === 'string' ? JSON.parse(req.body) : req.body
+          youthListenSongReports.push({ url: req.url, body: b })
+          return { status: 200, headers: {}, body: { status: 1, error_code: 0, data: {} } }
+        }
+
+        if (req.url.includes('/v2/get_grade_info')) {
+          // Verify clean query (`?dfid=...` only) and zero duplicate lowercase/uppercase `kg-thash` headers!
+          assert.equal(req.url.includes('_t='), false, '/v2/get_grade_info query must only carry dfid')
+          const thashKeys = Object.keys(req.headers || {}).filter(
+            (k) => k.toLowerCase() === 'kg-thash',
+          )
+          assert.equal(thashKeys.length, 1, 'Must not send duplicate case-colliding kg-thash/KG-THash headers')
+          gradeHeaderChecks++
+
+          const b = typeof req.body === 'string' ? JSON.parse(req.body) : req.body
+          if (b && b.diff_sec != null) {
+            gradeReports.push({ d_sec: b.d_sec, diff_sec: b.diff_sec, uuid: b.uuid })
+            // Real KuGou server rule: ONLY credit `diff_sec` when `d_sec >= serverDSec`!
+            if (Number(b.d_sec) >= serverDSec) {
+              serverDSec = Number(b.d_sec) + Number(b.diff_sec)
+            }
+          }
+          return {
+            status: 200,
+            headers: {},
+            body: {
+              status: 1,
+              error_code: 0,
+              data: {
+                d_sec: serverDSec,
+                duration: Math.floor(serverDSec / 60), // MINUTES (2095), NOT seconds!
+                p_grade: 3,
+                p_current_point: 3809,
+                p_grade_point: 3000,
+                p_next_grade: 4,
+                p_next_grade_point: 6000,
+              },
+            },
+          }
+        }
+
+        if (req.url.includes('/playhistory/') || req.url.includes('/v2/get_list')) {
+          return {
+            status: 200,
+            headers: {},
+            body: { status: 1, error_code: 0, data: { total: 1, songs: [], lists: [] } },
+          }
+        }
+
+        return { status: 200, headers: {}, body: { status: 1, error_code: 0, data: {} } }
+      },
+    },
+  )
+
+  try {
+    // 1. Cold-start `tracks.resolve` on mobile (song never searched before!) must:
+    //    - Auto-prompt `kg.player.read` (`prompt` -> `granted`)
+    //    - Cache `mixsongid = 770011` from `/v2/get_res_privilege/lite`
+    const res1 = await harness.core.invokeProvider('kg', 'tracks.resolve', [
+      { scope: 'provider', providerId: 'kg', kind: 'track', id: TRACK1_HASH },
+      '128k',
+    ])
+    assertResolveResult(res1)
+    assert.equal(res1.ok, true)
+    await new Promise((r) => setTimeout(r, 80))
+    assert.equal(
+      playerReadPrompted,
+      true,
+      'tracks.resolve must auto-request kg.player.read when syncListeningHistory is enabled',
+    )
+
+    // 2. Real Host `player.changed` uses `status: 'playing'` (NO `playing` boolean!) + `track.started` (`ListeningTrack` without `hash`) + `player.progress`
+    const hostTrack1 = {
+      ref: { scope: 'provider', providerId: 'kg', kind: 'track', id: TRACK1_HASH },
+      title: '晴天',
+      subtitle: '周杰伦',
+      durationMs: 269000,
+      metadata: { artists: ['周杰伦'], durationMs: 269000 },
+    }
+    await harness.emitHostEvent('player.changed', {
+      status: 'playing',
+      positionMs: 0,
+      durationMs: 269000,
+      track: hostTrack1,
+    })
+    await harness.emitHostEvent('track.started', {
+      track: { title: '晴天', artist: '周杰伦', source: 'kg' },
+    })
+    for (const pos of [1000, 2000, 3000, 4000]) {
+      await harness.emitHostEvent('player.progress', { positionMs: pos, durationMs: 269000 })
+    }
+    for (let i = 0; i < 20 && stdHistoryUploads.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 50))
+    }
+
+    assert.equal(
+      stdHistoryUploads.length,
+      1,
+      'Active playback >=3.5s must immediately upload to Standard KuGou cloud play history',
+    )
+    assert.equal(stdHistoryUploads[0].songs[0].mxid, 770011)
+    assert.equal(typeof stdHistoryUploads[0].userid, 'number', 'Standard playhistory userid must be numeric')
+    assert.equal(
+      youthHistoryUploads.length,
+      1,
+      'Active playback >=3.5s must immediately upload to Concept KuGou cloud play history',
+    )
+    assert.equal(youthHistoryUploads[0].songs[0].mxid, 770011)
+    assert.equal(youthListenSongReports.length, 1)
+    assert.ok(
+      youthListenSongReports[0].url.includes('appid=3116'),
+      '/youth/v2/report/listen_song must sign with Concept appid=3116',
+    )
+
+    // 3. Switch to Track 2 (`player.changed` fires FIRST for Track 2, then `track.finished` fires for Track 1 with NO `hash` and `playedMs: 65000`!)
+    await harness.core.invokeProvider('kg', 'tracks.resolve', [
+      { scope: 'provider', providerId: 'kg', kind: 'track', id: TRACK2_HASH },
+      '128k',
+    ])
+    const hostTrack2 = {
+      ref: { scope: 'provider', providerId: 'kg', kind: 'track', id: TRACK2_HASH },
+      title: '江南',
+      subtitle: '林俊杰',
+      durationMs: 268000,
+      metadata: { artists: ['林俊杰'], durationMs: 268000 },
+    }
+    await harness.emitHostEvent('player.changed', {
+      status: 'playing',
+      positionMs: 0,
+      durationMs: 268000,
+      track: hostTrack2,
+    })
+    await harness.emitHostEvent('track.finished', {
+      track: { title: '晴天', artist: '周杰伦', source: 'kg' }, // Real Host ListeningTrack has NO `ref` or `hash`!
+      playedMs: 65000,
+      completed: false,
+    })
+    for (let i = 0; i < 20 && gradeReports.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 50))
+    }
+
+    assert.ok(gradeReports.length >= 1, 'Track 1 duration must be reported to /v2/get_grade_info')
+    assert.ok(gradeHeaderChecks >= 2)
+    assert.equal(
+      gradeReports[0].d_sec,
+      125755,
+      'Must send real seconds d_sec (125755), NEVER minutes duration (2095)!',
+    )
+    assert.equal(gradeReports[0].uuid.includes('-'), false, 'Grade uuid must be 32-char hex without hyphens')
+    const totalReportedTrack1Sec = gradeReports.reduce((sum, r) => sum + r.diff_sec, 0)
+    assert.equal(
+      totalReportedTrack1Sec,
+      65,
+      'Reconciling player.changed switch + track.finished must report exact 65s without double-counting',
+    )
+    assert.equal(serverDSec, 125755 + 65, 'KuGou server d_sec must advance by exact 65s')
+
+    // 4. Simulate Mobile Lock-Screen Background Playback on Track 2:
+    //    NO `player.progress` ticks fire for 5.2s while phone screen is off, then user stops/switches (`status: 'idle'`)!
+    await new Promise((r) => setTimeout(r, 5200))
+    const prevGradeCount = gradeReports.length
+    await harness.emitHostEvent('player.changed', {
+      status: 'idle',
+      positionMs: 0,
+      durationMs: 0,
+      track: null,
+    })
+    for (let i = 0; i < 20 && gradeReports.length <= prevGradeCount; i++) {
+      await new Promise((r) => setTimeout(r, 50))
+    }
+    assert.ok(
+      gradeReports.length > prevGradeCount,
+      'Mobile screen-off background playback without player.progress ticks must still catch up wall-clock duration on track switch!',
+    )
+    assert.ok(
+      gradeReports[gradeReports.length - 1].diff_sec >= 5,
+      'Mobile lock-screen catch-up must report >=5s incremental duration for Track 2',
+    )
+    assert.equal(stdHistoryUploads.length, 2, 'Track 2 must also be uploaded to KuGou cloud play history')
+    assert.equal(stdHistoryUploads[1].songs[0].mxid, 770022)
+
+    // 5. Verify Listening Report parses real `d_sec`, `p_grade` (`3`), and point progress (`27%`)
+    const refreshedHub = await harness.core.invokeAction('hub.refreshReport', {})
+    const rep = refreshedHub.listeningReport
+    assert.equal(rep.level, 3, 'Must parse official p_grade=3 instead of falling back to log2 estimate')
+    assert.equal(rep.totalMinutes, Math.round(serverDSec / 60), 'totalMinutes must use d_sec/60 (~2097), NEVER 2095/60 (~35)')
+    assert.equal(rep.progress, 27, 'Progress must use (p_current_point - p_grade_point) / (p_next_grade_point - p_grade_point)')
+    assert.ok(rep.recentTracks.some((t) => t.hash === TRACK1_HASH), 'Recent tracks must include Track 1')
+    assert.ok(rep.recentTracks.some((t) => t.hash === TRACK2_HASH), 'Recent tracks must include Track 2')
+  } finally {
+    await harness.dispose()
+  }
+})
+
+
 
 

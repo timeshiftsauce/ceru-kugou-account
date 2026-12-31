@@ -204,6 +204,34 @@ export class KugouPlaybackApi {
             qualitySizes,
             privilegeEnriched: true,
           })
+        } else if (ids.hash) {
+          const rawName = String(item.name || ids.title || '').trim()
+          const dashIdx = rawName.indexOf(' - ')
+          const parsedArtist = String(
+            item.singername || item.author_name || (dashIdx > 0 ? rawName.slice(0, dashIdx) : ''),
+          ).trim()
+          const parsedTitle = String(
+            dashIdx > 0 ? rawName.slice(dashIdx + 3) : rawName || ids.hash,
+          ).trim()
+          const rawDur = Number(item.info?.duration || ids.durationMs || 0)
+          const durationMs = rawDur > 0 && rawDur < 3600 ? rawDur * 1000 : Math.max(0, rawDur)
+          rememberNormalizedTrack({
+            hash: ids.hash,
+            mixsongid,
+            audioId: Number(item.audio_id || ids.audioId || 0) || 0,
+            title: parsedTitle || '未知歌曲',
+            artists: [{ id: '', name: parsedArtist || '未知歌手' }],
+            albumId: albumId ? String(albumId) : '',
+            albumTitle: String(item.album_name || ''),
+            durationMs,
+            artworkUrl: ids.artworkUrl,
+            payType: 0,
+            vip: false,
+            qualities: QUALITIES.filter((q) => Boolean(qualityHashes[q])),
+            qualityHashes,
+            qualitySizes,
+            privilegeEnriched: true,
+          })
         }
       }
     }

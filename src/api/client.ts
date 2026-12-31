@@ -502,8 +502,8 @@ export class KugouClient {
     const hasExplicitContentType = Boolean(
       options.headers?.['Content-Type'] || options.headers?.['content-type'],
     )
-    const headers: Record<string, string> = options.clearDefaultHeaders
-      ? { ...(options.headers || {}) }
+    const baseHeaders: Record<string, string> = options.clearDefaultHeaders
+      ? {}
       : {
           'User-Agent': KG_ANDROID_UA,
           dfid,
@@ -523,8 +523,19 @@ export class KugouClient {
                     : 'text/plain; charset=utf-8',
                 }
               : {}),
-          ...(options.headers || {}),
         }
+    const headers: Record<string, string> = { ...baseHeaders }
+    if (options.headers) {
+      for (const [hk, hv] of Object.entries(options.headers)) {
+        const lower = hk.toLowerCase()
+        for (const existingKey of Object.keys(headers)) {
+          if (existingKey.toLowerCase() === lower && existingKey !== hk) {
+            delete headers[existingKey]
+          }
+        }
+        headers[hk] = hv
+      }
+    }
 
     // Always prefer the live `session.token` Cookie when a session is provided so frozen initial
     // Host Vault cookies never shadow rotated/refreshed tokens (`kg.credential` permission is
